@@ -18,8 +18,9 @@ const DEFAULT_COVER = 1;
 // android.media.session.PlaybackState.STATE_PLAYING.
 const STATE_PLAYING = 3;
 const DURATION = 'android.media.metadata.DURATION';
-// Bitmaps an app's session may carry, in order of preference: Voyah Radio sends its station picture as ART.
-const ARTWORK = ['android.media.metadata.ALBUM_ART', 'android.media.metadata.ART'];
+const ALBUM_ART = 'android.media.metadata.ALBUM_ART';
+const MEDIA_ART = 'android.media.metadata.ART';
+const RADIO_PACKAGE = 'app.voyahradio';
 // The restore token Controls publishes before it stops the agents (FridaBridge.restorePanelIcons).
 const RESTORE_TOKEN = /^[0-9a-f]{32}$/;
 
@@ -56,8 +57,8 @@ export function trackProgress({duration, position, updated, speed, playing}, now
  * card on the factory source heard before (Bluetooth music on the reviewed car). Every added app borrows a slot no
  * code of the card uses (see MEDIA_SLOTS): the slot names the app's browser service, `MediaManager` connects to it as
  * to the factory services, the agent recognizes the app's audio focus by its package, and the card's own views show
- * the app's title, artist and play state. The agent puts the app's name and icon on the card's title and draws the
- * cover from the media session or the factory disc, and moves the progress ring for tracks with a duration.
+ * the app's title, artist and play state. The agent puts the app's name on the card, draws the session cover or
+ * factory disc, and moves the progress ring for tracks with a duration.
  *
  * Off, or the restore token before Controls detaches, puts the factory slots back and returns the card to a factory
  * source; the token is answered with `OVC_CLUSTER_CARD_RESTORED <token>` once that is done.
@@ -72,6 +73,8 @@ export function installClusterMediaCard(Java, {readConfig, readRoute, readNaviga
     let active = [];
     let activeKey = '';
     let sourceView = null;
+    // Both sources share the large player's image view and its last drawn revision.
+    let artworkRevision = 0;
     // A restore that failed somewhere is tried again on the next tick.
     let dirty = false;
     // The last restore token this agent answered.
@@ -148,13 +151,12 @@ export function installClusterMediaCard(Java, {readConfig, readRoute, readNaviga
             const helper = item.control.getMediaBrowserHelper();
             return helper.isConnected() ? helper.getMediaController() : null;
         }
-        function artwork(metadata) {
+        function artwork(metadata, packageName) {
             if (metadata === null) return null;
-            for (const key of ARTWORK) {
-                const bitmap = metadata.getBitmap(key);
-                if (bitmap !== null) return bitmap;
-            }
-            return null;
+            const album = metadata.getBitmap(ALBUM_ART);
+            // Voyah Radio publishes its launcher icon in ART for every station.
+            if (album !== null || packageName === RADIO_PACKAGE) return album;
+            return metadata.getBitmap(MEDIA_ART);
         }
         /**
          * The track's progress from the session's playback state and the duration its metadata gave at the last view
@@ -192,10 +194,10 @@ export function installClusterMediaCard(Java, {readConfig, readRoute, readNaviga
             const metadata = session === null ? null : session.getMetadata();
             item.duration = metadata === null ? 0 : Number(metadata.getLong(DURATION));
             item.driverTrack = driverLayout ? driverTrack(metadata) : undefined;
-            item.artworkRevision += 1;
-            const picture = artwork(metadata);
+            const picture = artwork(metadata, item.source.package);
             if (picture !== null) view.mIvCover.value.setImageBitmap(picture);
             else view.mIvCover.value.setImageDrawable(defaultCover?.call(view) ?? null);
+            item.artworkRevision = ++artworkRevision;
             // The desired cover is already visible. Cancel the pending factory replacement.
             view.handler.value.removeMessages(DEFAULT_COVER);
             const where = progress(session, item);
@@ -302,12 +304,14 @@ export function installClusterMediaCard(Java, {readConfig, readRoute, readNaviga
             if (view === null) return;
             const list = Java.cast(view.getMediaEnums(), ArrayList);
             for (const item of active) if (!list.contains(item.value)) listAdd.call(list, item.value);
-            sourceView = Java.retain(view);
             // A fresh view may have rejected the current source while its factory list was still in use.
             const current = Manager.getInstance().curMediaEnum.value;
             if (sourceOf(current) !== null && !current.equals(view.getCurMediaEnum())) {
                 view.controlMediaManager.value.updateView(current);
+            } else {
+                decorate(view);
             }
+            sourceView = Java.retain(view);
         }
 
         /** A new PanelView brings a configuration without the slots; they go into it again. */

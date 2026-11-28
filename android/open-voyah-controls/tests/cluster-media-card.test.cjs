@@ -210,7 +210,7 @@ function javaList(items = []) {
     return {items: [...items], contains(x) { return this.items.includes(x); }};
 }
 function imageView() {
-    return {drawable: null, bitmap: null, getDrawable() { return this.drawable; },
+    return {drawable: null, bitmap: null, getDrawable() { return this.drawable ?? this.bitmap; },
         setImageDrawable(d) { this.drawable = d; this.bitmap = null; },
         setImageBitmap(b) { this.bitmap = b; this.drawable = null; }};
 }
@@ -282,13 +282,16 @@ function harness(options = {}) {
     // Each app's session as the card's connection sees it.
     const sessions = {
         [MUSIC.package]: {duration: 180000, position: 30000, updated: 10_000, speed: 1, state: 3, art: null},
-        [RADIO.package]: {duration: -1, position: 0, updated: 10_000, speed: 1, state: 3, art: {bitmap: 'station'}}
+        [RADIO.package]: {duration: -1, position: 0, updated: 10_000, speed: 1, state: 3, art: {bitmap: 'radio launcher icon'}}
     };
     let metadataReads = 0;
     const controller = pkg => ({
         getMetadata: () => (metadataReads++, {getLong: key => (key === 'android.media.metadata.DURATION' ? sessions[pkg].duration : 0),
             getString: key => (key === 'android.media.metadata.TITLE' ? 'Media title' : null),
-            getBitmap: key => (key === 'android.media.metadata.ART' ? sessions[pkg].art : null)}),
+            getBitmap(key) {
+                if (key === 'android.media.metadata.ALBUM_ART') return sessions[pkg].albumArt ?? null;
+                return key === 'android.media.metadata.ART' ? sessions[pkg].art : null;
+            }}),
         getPlaybackState: () => ({getPosition: () => sessions[pkg].position, getLastPositionUpdateTime: () => sessions[pkg].updated,
             getPlaybackSpeed: () => sessions[pkg].speed, getState: () => sessions[pkg].state})
     });
@@ -547,23 +550,68 @@ test('the latest media focus of an app selects its slot; other sources keep the 
     assert.equal(h.hooks.focusLatest.implementation.call({}, h.media('BT_MUSIC')), 'oem');
 });
 
-test('a view showing Voyah Radio gets its name and station picture and no progress ring', () => {
+test('Voyah Radio shows the factory disc for its app icon and displays album art when supplied', () => {
     const h = harness();
     show(h, 'DAB');
     assert.equal(h.view.mTvTitle.value.text, 'Voyah Radio ru-RU');
     assert.equal(h.view.mIvType.value.drawable, null);
-    assert.deepEqual(h.view.mIvCover.value.bitmap, {bitmap: 'station'});
-    // The factory default disc must not replace the picture 3 s later.
+    assert.deepEqual(h.view.mIvCover.value.getDrawable(), {factoryDisc: true});
     assert.deepEqual(h.view.handler.value.removed, [1]);
     assert.equal(h.view.ring, false);
-    // A station without a picture keeps the factory disc.
-    h.sessions[RADIO.package].art = null;
+    h.sessions[RADIO.package].albumArt = {bitmap: 'station photograph'};
     show(h, 'DAB');
-    assert.deepEqual({...h.view.mIvCover.value.drawable}, {factoryDisc: true});
+    assert.deepEqual(h.view.mIvCover.value.bitmap, {bitmap: 'station photograph'});
+    assert.deepEqual(h.view.handler.value.removed, [1, 1]);
     // A language change gives the app's name in the new language.
     h.state.locale = 'en-US';
     show(h, 'DAB');
     assert.equal(h.view.mTvTitle.value.text, 'Voyah Radio en-US');
+});
+
+test('a recreated card already playing Radio clears the old icon even when Radio occupies the first slot', () => {
+    const h = harness({installed: [RADIO.package]});
+    const current = h.media('SYSTEM_BT_MUSIC');
+    h.manager.curMediaEnum.value = current;
+    const fresh = {...h.view, cur: current, list: javaList(), mIvCover: {value: imageView()}, mIvType: {value: imageView()}};
+    fresh.mIvCover.value.setImageBitmap(h.sessions[RADIO.package].art);
+    fresh.mIvType.value.setImageDrawable({badge: 'radio'});
+    h.panel.children = [fresh];
+    const setCover = fresh.mIvCover.value.setImageDrawable;
+    fresh.mIvCover.value.setImageDrawable = function () {
+        this.setImageDrawable = setCover;
+        throw new Error('card is still being recreated');
+    };
+    h.tick();
+    assert.deepEqual(fresh.mIvCover.value.getDrawable(), {bitmap: 'radio launcher icon'});
+    h.tick();
+    assert.equal(fresh.mIvType.value.getDrawable(), null);
+    assert.deepEqual(fresh.mIvCover.value.getDrawable(), {factoryDisc: true});
+});
+
+test('the large player refreshes its artwork when switching between Music and Radio', () => {
+    const frames = [];
+    const h = harness({config: {...ON, clusterCard: {...ON.clusterCard, driverLayout: true}},
+        fakeDriverLayer: {clear() {}, update(view, model) { frames.push(model); }}});
+    const focus = pkg => ({getStreamType: () => 3, getPackageName: () => pkg, getClientId: () => 'x'});
+    h.sessions[MUSIC.package].art = {bitmap: 'track artwork'};
+    h.policy.latest = focus(MUSIC.package);
+    show(h, 'SYSTEM_BT_MUSIC');
+    h.tick();
+    assert.deepEqual(frames.at(-1).cover, {bitmap: 'track artwork'});
+    const musicRevision = frames.at(-1).artworkRevision;
+    h.policy.latest = focus(RADIO.package);
+    show(h, 'DAB');
+    h.tick();
+    assert.deepEqual(frames.at(-1).cover, {factoryDisc: true});
+    assert.notEqual(frames.at(-1).artworkRevision, musicRevision);
+    const radioRevision = frames.at(-1).artworkRevision;
+    h.tick();
+    assert.equal(frames.at(-1).artworkRevision, radioRevision);
+    h.policy.latest = focus(MUSIC.package);
+    show(h, 'SYSTEM_BT_MUSIC');
+    h.tick();
+    assert.deepEqual(frames.at(-1).cover, {bitmap: 'track artwork'});
+    assert.notEqual(frames.at(-1).artworkRevision, radioRevision);
 });
 
 test('a view showing Voyah Music keeps the factory disc clear and a moving progress ring', () => {
