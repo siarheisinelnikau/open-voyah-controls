@@ -115,8 +115,8 @@ android {
         applicationId 'org.openvoyah.controls'
         minSdk 28
         targetSdk 35
-        versionCode 25
-        versionName '0.20.2'
+        versionCode 26
+        versionName '0.20.3'
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         buildConfigField 'String', 'RELEASE_CERT_SHA256', '"' + (validReleasePin ? releasePin : '') + '"'
         buildConfigField 'String', 'KIT_PUBLIC_KEY_HEX', '"' + kitPin + '"'
