@@ -312,6 +312,7 @@ function harness(options = {}) {
             return manager;
         }},
         'com.qinggan.app.mediaCentre.manager.MediaControlManager': {$new(ctx, value) {
+            if (options.failControl === value.name) throw Error('media service unavailable');
             const pkg = value.servicePageName.value;
             // MediaBrowserHelper.connectService connects only a source the current configuration supports.
             const supported = state.settings.getSupportMedias().contains(value);
@@ -391,6 +392,20 @@ function show(h, name) {
     h.view.cur = h.media(name);
     h.hooks.update.implementation.call(h.view, h.media(name), {});
 }
+
+test('the driver media card restores its sources after a transient activation failure', () => {
+    const options = {failControl:'DAB'};
+    const h = harness(options);
+    assert.equal(h.controls.length, 1);
+    assert.equal(h.controls[0].browser.stopped, true);
+    options.failControl = null;
+    h.tick(14_999);
+    assert.equal(h.controls.length, 1);
+    h.tick(1);
+    assert.equal(h.media('DAB').servicePageName.value, RADIO.package);
+    h.tick(15_000);
+    assert.equal(h.controls.length, 3);
+});
 
 test('live navigation temporarily takes the visual slot and returns it to the currently focused source', () => {
     const token = 'a'.repeat(32);

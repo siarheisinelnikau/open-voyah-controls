@@ -8,7 +8,7 @@ const source = ['report.js', 'launcher-buttons.js', 'navbar-oversea.js'].map(fil
 
 function harness(options = {}) {
     const config = {schema:1, enabled:true, actions:{}};
-    const logs = [], launches = [], states = [], bars = [], hooks = [], failedSlots = [];
+    const logs = [], launches = [], states = [], bars = [], hooks = [];
     let stock = 0, stockHolds = 0;
     const object = value => Object.assign(value, {equals(other) { return this === other; }, $dispose() {}});
     const context = {
@@ -63,16 +63,11 @@ function harness(options = {}) {
     vm.runInNewContext(source + '\ninstallOversea(Java);', {
         Java, Process:{id:42}, console:{log:value => logs.push(value)},
         installPanelState(Java, Nav, panels, read, action, build, owns, lifecycle) {
-            const tracked = new Set(), failed = new Set();
+            const tracked = new Set();
             const state = {
                 lifecycle, disposed:false, disposeCalls:0,
                 track(nav) { tracked.add(nav); },
-                active(nav, view) { return tracked.has(nav) && !failed.has(view) && Object.values(nav).some(field => field?.value === view); },
-                failed(nav, slot) {
-                    failedSlots.push(slot);
-                    if (options.failRestore) throw Error('java.lang.IllegalStateException: private restore');
-                    failed.add(nav[panels[nav.screen].find(item => item[2] === slot)[0]].value);
-                },
+                active(nav, view) { return tracked.has(nav) && Object.values(nav).some(field => field?.value === view); },
                 finishScan:() => true,
                 dispose() {
                     this.disposeCalls++;
@@ -83,7 +78,7 @@ function harness(options = {}) {
             states.push(state); return state;
         }
     });
-    return {config, logs, launches, states, bars, hooks, holds, failedSlots,
+    return {config, logs, launches, states, bars, hooks, holds,
         click(screen, field) { return hooks[screen].click.implementation.call(bars[screen], bars[screen][field].value); },
         hold(screen, field, ...coordinates) { return holds[coordinates.length ? 1 : 0].implementation.call(bars[screen][field].value, ...coordinates); },
         holdAndRelease(screen, field, ...coordinates) {
@@ -162,13 +157,13 @@ test('overseas failed app-menu launch retains native fallback without disabling 
     assert.equal(h.stock, 1); assert.equal(h.launches.length, 0);
     options.failLaunch = false;
     h.click(0, 'mScreenUpAllAppView');
-    assert.equal(h.stock, 2); assert.equal(h.launches.length, 0);
+    assert.equal(h.stock, 1); assert.equal(h.launches[0].intent.action, 'org.openvoyah.controls.action.OPEN_APPS');
     h.click(0, 'mScreenUpItemView2');
-    assert.equal(h.launches[0].intent.component, action.component);
-    assert.equal(h.launches[0].display, 0);
+    assert.equal(h.launches[1].intent.component, action.component);
+    assert.equal(h.launches[1].display, 0);
 });
 
-test('hold runs the original action once and failure restores native taps', () => {
+test('hold runs the original action once and a failed tap can be retried', () => {
     const options = {}, h = harness(options);
     h.config.actions.navbar01 = action;
     assert.equal(h.hold(0, 'mScreenUpItemView1'), true);
@@ -178,7 +173,7 @@ test('hold runs the original action once and failure restores native taps', () =
     h.click(0, 'mScreenUpItemView1');
     options.failLaunch = false;
     h.click(0, 'mScreenUpItemView1');
-    assert.equal(h.stock, 3); assert.equal(h.launches.length, 0);
+    assert.equal(h.stock, 2); assert.equal(h.launches.length, 1);
 });
 
 test('disabled and malformed assignments preserve stock behavior', () => {
@@ -204,28 +199,32 @@ test('unsupported second-bar signature leaves both native click paths intact', (
     assert.ok(!h.logs.some(line => line.startsWith('OVC_READY ')));
 });
 
-test('a refused overseas launch restores the button and calls the OEM once, like the standard launcher', () => {
+test('a refused overseas launch uses OEM once and retries the assignment on the next tap', () => {
     const options = {unresolvable:true}, h = harness(options);
     h.config.actions.navbar01 = action;
     h.click(0, 'mScreenUpItemView1');
     assert.equal(h.stock, 1); assert.equal(h.launches.length, 0);
-    assert.deepEqual(h.failedSlots, ['navbar01']);
     options.unresolvable = false;
     h.click(0, 'mScreenUpItemView1');
-    assert.equal(h.stock, 2); assert.equal(h.launches.length, 0);
+    assert.equal(h.stock, 1); assert.equal(h.launches[0].intent.component, action.component);
     assert.equal(h.logs.some(line => line.startsWith('OVC_PANEL_ERROR')), false);
 });
 
-test('a throwing restore after a failed overseas launch still reaches the OEM click once', () => {
-    const h = harness({failLaunch:true, failRestore:true});
+test('an overseas shortcut survives exceptions from both its launch and its native fallback', () => {
+    const options = {failLaunch:true, failNative:true};
+    const h = harness(options);
     h.config.actions.navbar01 = action;
     assert.doesNotThrow(() => h.click(0, 'mScreenUpItemView1'));
     assert.equal(h.stock, 1);
     assert.deepEqual(h.logs.filter(line => line.startsWith('OVC_PANEL_ERROR')), [
         'OVC_PANEL_ERROR stage=click kind=Error slot=navbar01',
-        'OVC_PANEL_ERROR stage=restore kind=IllegalStateException slot=navbar01',
+        'OVC_PANEL_ERROR stage=fallback kind=IllegalStateException slot=navbar01',
     ]);
     assert.equal(h.logs.some(line => line.includes('private') || line.includes('Target disappeared')), false);
+    options.failLaunch = false;
+    h.click(0, 'mScreenUpItemView1');
+    assert.equal(h.stock, 1);
+    assert.equal(h.launches[0].intent.component, action.component);
 });
 
 test('an overseas native hold failure is reported with its slot and still consumes the release', () => {

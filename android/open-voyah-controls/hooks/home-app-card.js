@@ -107,7 +107,10 @@ export function createHomeAppCard(Java, report) {
                     virtual.resize(card.getWidth(), card.getHeight(), dpi);
                     host.dpi = dpi;
                 }
-                if (host.ready) return taskDisplays.includes(host.display);
+                if (host.ready) {
+                    host.failed = taskDisplays.length === 0;
+                    return taskDisplays.includes(host.display);
+                }
                 if (Number(Clock.elapsedRealtime()) >= host.deadline) {
                     host.failed = true;
                     console.log('OVC_HOME_APP outcome=timeout');

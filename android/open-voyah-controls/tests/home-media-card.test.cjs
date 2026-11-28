@@ -182,6 +182,7 @@ function harness(options = {}) {
         'com.qinggan.app.mediaCentre.MediaManager': {getInstance: () => manager},
         'com.qinggan.app.mediaCentre.manager.MediaMemoryManager': {getInstance: () => ({spUtil: {value: memory}})},
         'com.qinggan.app.mediaCentre.manager.MediaControlManager': {$new(ctx, value) {
+            if (options.failControl === value.name) throw Error('media service unavailable');
             const browser = {connected: options.connected ?? true, stopped: false, isConnected() { return this.connected; },
                 onStop() { this.stopped = true; }, reConnect() { calls.push(['reConnect']); }};
             const control = {value, listeners: [], browser, addQinMediaListener(l) { this.listeners.push(l); },
@@ -280,6 +281,21 @@ test('the card offers both apps after its factory sources, each through a borrow
     assert.equal(h.packageChecks(), checks);
     h.tick(15000);
     assert.equal(h.packageChecks(), checks + 2);
+});
+
+test('a partial media activation rolls back, waits and restores both tabs once', () => {
+    const options = {failControl:'DAB'};
+    const h = harness(options);
+    assert.deepEqual(h.shownTabs(), FACTORY_TABS);
+    assert.equal(h.controls.length, 1);
+    assert.equal(h.controls[0].browser.stopped, true);
+    options.failControl = null;
+    h.tick(14_999);
+    assert.equal(h.controls.length, 1);
+    h.tick(1);
+    assert.deepEqual(h.shownTabs(), [...FACTORY_TABS, 'tab:LOCAL_RADIO', 'tab:KW_MUSIC']);
+    h.tick(15_000);
+    assert.equal(h.controls.length, 3);
 });
 
 test('hidden factory sources leave the tabs, and a card showing one moves to Bluetooth music', () => {

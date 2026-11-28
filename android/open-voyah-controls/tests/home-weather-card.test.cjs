@@ -176,6 +176,17 @@ test('the restore handshake puts the factory state back and dispose unhooks', ()
     assert.equal(h.hooks.attached.implementation, null);
 });
 
+test('a failed factory redraw stays pending until a later restore really succeeds', () => {
+    const h = harness();
+    const redraw = h.hooks.redraw.call;
+    h.hooks.redraw.call = () => { throw Error('redraw unavailable'); };
+    assert.equal(h.result.restoreAll(), false);
+    assert.equal(h.result.restoreAll(), false);
+    h.hooks.redraw.call = redraw;
+    assert.equal(h.result.restoreAll(), true);
+    assert.deepEqual(h.calls.at(-1), ['redraw']);
+});
+
 test('a launcher without the weather card reports it and installs nothing', () => {
     const h = harness({missing: 'com.qinggan.app.launcher.homecard.HomeWeatherCardView'});
     assert.equal(h.result, null);

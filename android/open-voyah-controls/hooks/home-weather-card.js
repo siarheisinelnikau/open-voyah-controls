@@ -52,6 +52,7 @@ export function installHomeWeatherCard(Java, {readConfig, readWeather, report = 
     const hooks = [];
     const cards = [];
     let timer = null, disposed = false, model = null, shownKey = '', postedAt = 0;
+    let restorePending = false;
     try {
         const Card = Java.use('com.qinggan.app.launcher.homecard.HomeWeatherCardView');
         const Bean = Java.use('com.qinggan.tsp.models.cpsp.WeatherLiveBean');
@@ -193,22 +194,35 @@ export function installHomeWeatherCard(Java, {readConfig, readWeather, report = 
         };
         hooks.push(localeChanged);
 
+        function restoreAll() {
+            if (model === null && !restorePending) return true;
+            model = null;
+            restorePending = true;
+            let restored = true;
+            for (const card of live()) {
+                try { factory(card); }
+                catch (error) { report('restore', error); restored = false; }
+            }
+            restorePending = !restored;
+            shownKey = '';
+            return restored;
+        }
+
         function apply(now) {
             const app = ActivityThread.currentApplication();
             if (app === null) return;
             const next = weatherSetting(readConfig(app));
             const nextModel = next === null ? null : weatherModel(readWeather(app), next, now);
+            if (nextModel === null) { restoreAll(); return; }
             const key = JSON.stringify(nextModel);
-            if (key === shownKey && (nextModel === null || now - postedAt < REPOST_MS)) return;
-            const wasOn = model !== null;
+            if (key === shownKey && now - postedAt < REPOST_MS) return;
+            restorePending = false;
             model = nextModel;
             shownKey = key;
             postedAt = now;
             for (const card of live()) {
-                try {
-                    if (model !== null) show(card);
-                    else if (wasOn) factory(card);
-                } catch (error) { report(model !== null ? 'show' : 'restore', error); }
+                try { show(card); }
+                catch (error) { report('show', error); }
             }
         }
 
@@ -241,18 +255,7 @@ export function installHomeWeatherCard(Java, {readConfig, readWeather, report = 
 
         return {
             /** UI thread only. Part of the panel's restore handshake before Controls detaches. */
-            restoreAll() {
-                const wasOn = model !== null;
-                model = null;
-                shownKey = '';
-                let restored = true;
-                if (!wasOn) return true;
-                for (const card of live()) {
-                    try { factory(card); }
-                    catch (error) { report('restore', error); restored = false; }
-                }
-                return restored;
-            },
+            restoreAll,
             dispose() {
                 disposed = true;
                 clearInterval(timer);
@@ -260,11 +263,7 @@ export function installHomeWeatherCard(Java, {readConfig, readWeather, report = 
                     try { hook.implementation = null; } catch (error) { report('rollback', error); }
                 }
                 Java.scheduleOnMainThread(() => {
-                    if (model === null) return;
-                    model = null;
-                    for (const card of live()) {
-                        try { factory(card); } catch (error) { report('rollback', error); }
-                    }
+                    try { restoreAll(); } catch (error) { report('rollback', error); }
                 });
             }
         };

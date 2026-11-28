@@ -1,5 +1,5 @@
 import { createReporter } from './report.js';
-import { MEDIA_SLOTS, borrowSlot, focusOwner, mediaSources, returnSlot } from './media-slots.js';
+import { MEDIA_SLOTS, borrowSlot, focusOwner, mediaActivationRetry, mediaSources, returnSlot } from './media-slots.js';
 import { createDriverMediaLayer, driverMediaText } from './driver-media-layout.js';
 import { driverNavigationToken } from './driver-navigation.js';
 import { createDriverNavigatorWindow, driverNavigatorSession } from './driver-navigator-window.js';
@@ -503,23 +503,24 @@ export function installClusterMediaCard(Java, {readConfig, readRoute, readNaviga
         };
         hooks.push(focusLatest);
 
+        const activationRetry = mediaActivationRetry();
         function sync(setting, now) {
             const wanted = setting === null ? [] : setting.sources.filter(source => available(source, now));
             const key = wanted.length === 0 ? '' : JSON.stringify(wanted);
+            const waiting = activationRetry.pending(key, now);
             if (key === activeKey && !dirty) {
                 keepConfigured();
                 return;
             }
             if (active.length > 0 || activeKey !== '' || dirty) deactivate();
-            if (key === '' || dirty) return;
+            if (key === '' || dirty || waiting) return;
             try {
                 activate({sources: wanted});
                 activeKey = key;
             } catch (error) {
-                // Back to the factory card; the same configuration is not tried again until it changes.
                 report('activate', error);
+                activationRetry.defer(key, now);
                 deactivate();
-                activeKey = key;
             }
         }
 

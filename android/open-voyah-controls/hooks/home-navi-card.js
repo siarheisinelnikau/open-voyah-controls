@@ -12,6 +12,12 @@ const GROUP_SUMMARY = 0x200;
 // The factory map card treats a press and release within 10 px as a tap.
 const TAP_SLOP = 10;
 const POLL_MS = 2000;
+const CARD_RETRY_MS = 30_000;
+
+function cardRetryDue(since) {
+    const elapsed = Date.now() - since;
+    return elapsed < 0 || elapsed >= CARD_RETRY_MS;
+}
 // Id of the widget host the agent registers for the launcher package. The factory launcher hosts no widgets.
 const WIDGET_HOST = 0x4f56;
 // Smallest widget scale in percent the navigator's picture fits at (see widgetScale).
@@ -96,13 +102,18 @@ export function createHomeCardController(env, report) {
     }
 
     function restore(entry) {
-        if (entry.overlay === null) return true;
         try {
-            env.removeOverlay(entry.card, entry.overlay);
-            entry.overlay = null;
-            entry.name = null;
-            entry.background = null;
-            env.resumeMap(entry.card);
+            if (entry.overlay !== null) {
+                env.removeOverlay(entry.card, entry.overlay);
+                entry.overlay = null;
+                entry.name = null;
+                entry.background = null;
+                entry.resumePending = true;
+            }
+            if (entry.resumePending) {
+                env.resumeMap(entry.card);
+                entry.resumePending = false;
+            }
             return true;
         } catch (error) {
             report('restore', error);
@@ -125,6 +136,7 @@ export function createHomeCardController(env, report) {
     }
 
     function reconcile(entry) {
+        if (entry.resumePending && !restore(entry)) return;
         if (entry.overlay !== null && (entry.name !== target || entry.background !== background) && !restore(entry)) return;
         if (entry.overlay !== null && env.updateOverlay?.(entry.card, entry.overlay) === false) {
             restore(entry);
@@ -148,8 +160,11 @@ export function createHomeCardController(env, report) {
             background = next === widget ? null : widget;
             for (let i = entries.length - 1; i >= 0; i--) {
                 const entry = entries[i];
-                if (!env.alive(entry.card)) { entries.splice(i, 1); env.forget?.(entry); continue; }
-                reconcile(entry);
+                try {
+                    if (env.alive(entry.card)) reconcile(entry);
+                    else { env.forget?.(entry); entries.splice(i, 1); }
+                }
+                catch (error) { report('refresh', error); }
             }
         },
         track(card) {
@@ -188,7 +203,7 @@ export function createHomeCardController(env, report) {
         notificationPackage: () => background ?? target,
         covering: () => entries.some(entry => entry.overlay !== null),
         releaseApp() {
-            let released = true;
+            let released = env.cleanFailedMount?.() ?? true;
             for (const entry of entries) {
                 if (!entry.overlay?.host) continue;
                 if (entry.background === null) {
@@ -205,7 +220,7 @@ export function createHomeCardController(env, report) {
             target = null;
             background = null;
             model = null;
-            let restored = true;
+            let restored = env.cleanFailedMount?.() ?? true;
             for (const entry of entries) if (!restore(entry)) restored = false;
             return restored;
         }
@@ -373,7 +388,9 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
         let appCard = null;
         try { appCard = createHomeAppCard(Java, report); }
         catch (error) { report('app_host_setup', error); }
-        let failedApp = null;
+        let appFailedAt = -Infinity;
+        let failedMount = null;
+        let widgetCheckedAt = null;
         let driverRequest = null;
         let pairRequest = null;
         let configuredApp = null;
@@ -418,14 +435,14 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             return String(manager.getApplicationLabel(info));
         }
 
-        function removeMarked(card) {
+        function removeMarked(card, releasedView = null) {
             const group = Java.cast(card, ViewGroup);
             let removed = 0;
             for (let i = group.getChildCount() - 1; i >= 0; i--) {
                 const child = group.getChildAt(i);
                 const tag = child?.getTag();
                 if (tag === null || tag === undefined || String(tag) !== CARD_MARK) continue;
-                appCard?.release(child);
+                if (!releasedView?.equals(child)) appCard?.release(child);
                 group.removeViewAt(i);
                 removed++;
             }
@@ -482,38 +499,81 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
         try { widgets = createWidgetSlot(Java); }
         catch (error) { report('widget', error); }
 
-        function mountApp(card, target, parent) {
-            if (failedApp === target || Date.now() < reopenAppAfter) return null;
-            const host = appCard.create(card, target, cornerRadius(card.getContext()));
-            if (host === null) return null;
+        function attachWidget(overlay) {
+            overlay.widgetCheckedAt = Date.now();
+            const {root, column} = overlay.views;
+            const widget = widgets?.create(root.getContext(), overlay.name, ...overlay.size);
+            if (!widget) return;
             try {
+                root.addView(widget, FrameParams.$new(-1, -1));
+                column.setVisibility(8);
+            } catch (error) {
+                if (widget.getParent() !== null) root.removeView(widget);
+                widgets.drop();
+                throw error;
+            }
+            overlay.views.widget = retain(widget);
+            overlay.widget = true;
+            textCards--;
+            widgetOverlays.add(overlay);
+            try { layoutWidget(overlay); } catch (error) { report('widget_scale', error); }
+        }
+
+        function mountApp(card, target, parent) {
+            if (!cardRetryDue(appFailedAt) || Date.now() < reopenAppAfter || !cleanFailedMount()) return null;
+            let host = null;
+            try {
+                host = appCard.create(card, target, cornerRadius(card.getContext()));
+                if (host === null) return null;
                 if (parent.equals(card)) host.view.setTag(chars(CARD_MARK));
                 Java.cast(parent, ViewGroup).addView(host.view, FrameParams.$new(-1, -1));
                 return host;
             } catch (error) {
-                appCard.release(host.view);
-                host.view.$dispose();
-                failedApp = target;
+                appFailedAt = Date.now();
+                if (host !== null) {
+                    failedMount = host;
+                    cleanFailedMount();
+                }
                 throw error;
             }
+        }
+
+        function releaseHost(host) {
+            if (host.released) return;
+            appCard.release(host.view);
+            host.released = true;
+        }
+
+        // addView can throw after attaching. Keep the handle until both the display and its view are released.
+        function cleanFailedMount() {
+            if (failedMount === null) return true;
+            try {
+                releaseHost(failedMount);
+                const view = failedMount.view;
+                const parent = view.getParent();
+                if (parent !== null) Java.cast(parent, ViewGroup).removeView(view);
+                view.$dispose();
+                failedMount = null;
+                return true;
+            } catch (error) { report('app_release', error); return false; }
         }
 
         function releaseApp(overlay) {
             const host = overlay.host;
             if (host === null || host === undefined) return;
             if (overlay.appTarget) {
-                appCard.release(host.view);
+                releaseHost(host);
                 overlay.views.root.removeView(host.view);
+                overlay.views.widget?.setVisibility(0);
                 host.view.$dispose();
                 overlay.host = null;
-                overlay.views.widget?.setVisibility(0);
             }
         }
 
         function dropOverlay(overlay) {
             if (overlay.appTarget) releaseApp(overlay);
             else if (overlay.host) {
-                appCard.release(overlay.views.root);
+                releaseHost(overlay.host);
                 overlay.views.root.$dispose();
                 return;
             }
@@ -525,6 +585,7 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
         }
 
         const env = {
+            cleanFailedMount,
             same: (ref, card) => card.equals(ref.get()),
             keep: card => retain(Reference.$new(card)),
             alive: ref => ref.get() !== null,
@@ -580,27 +641,16 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
                 custom.setVisibility(8);
                 for (const view of [title, text, sub, custom]) column.addView(view, LinearParams.$new(-1, -2));
                 root.addView(column, FrameParams.$new(-1, -1));
-                // The navigator's own widget (its traffic map) when it has one; the icon and text otherwise.
-                let widget = null;
                 const size = cardSize(card, context);
-                try { widget = widgets?.create(context, name, size[0], size[1]) ?? null; }
-                catch (error) { report('widget', error); }
-                if (widget !== null) {
-                    column.setVisibility(8);
-                    root.addView(widget, FrameParams.$new(-1, -1));
-                } else textCards++;
                 Java.cast(card, ViewGroup).addView(root, FrameParams.$new(-1, -1));
                 let appName = name;
                 try { appName = appLabel(context, name); } catch (_) { }
                 root.setContentDescription(chars(appName));
-                const views = {root: retain(root), icon: retain(icon), title: retain(title),
+                const views = {root: retain(root), column: retain(column), icon: retain(icon), title: retain(title),
                     text: retain(text), sub: retain(sub), custom: retain(custom)};
-                const overlay = {name, appName, appTarget, host: null, widget: widget !== null, views, size, density};
-                if (widget !== null) {
-                    views.widget = retain(widget);
-                    widgetOverlays.add(overlay);
-                    try { layoutWidget(overlay); } catch (error) { report('widget_scale', error); }
-                }
+                const overlay = {name, appName, appTarget, host: null, widget: false, views, size, density};
+                textCards++;
+                try { attachWidget(overlay); } catch (error) { report('widget', error); }
                 return overlay;
             },
             render(overlay, model) {
@@ -635,13 +685,16 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             },
             updateOverlay(ref, overlay) {
                 const card = dereference(ref);
+                if (!overlay.host && !overlay.widget && cardRetryDue(overlay.widgetCheckedAt)) {
+                    try { attachWidget(overlay); } catch (error) { report('widget', error); }
+                }
                 if (overlay.appTarget && !overlay.host) {
                     if (card !== null) overlay.host = mountApp(card, overlay.appTarget, overlay.views.root);
                     return true;
                 }
                 if (!overlay.host) return true;
-                const active = card !== null && appCard.update(card, overlay.host, appDpi);
-                if (overlay.host.failed) failedApp = overlay.host.target;
+                const active = card !== null && !overlay.host.released && appCard.update(card, overlay.host, appDpi);
+                if (overlay.host.failed) appFailedAt = Date.now();
                 if (!active && overlay.appTarget) {
                     releaseApp(overlay);
                     return true;
@@ -653,9 +706,10 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             releaseApp,
             removeOverlay(ref, overlay) {
                 if (overlay.appTarget) releaseApp(overlay);
+                else if (overlay.host) releaseHost(overlay.host);
                 const card = dereference(ref);
                 if (card !== null) {
-                    removeMarked(card);
+                    removeMarked(card, overlay.host?.view);
                     if (Java.cast(card, ViewGroup).indexOfChild(overlay.views.root) >= 0) throw failure('overlay_kept');
                 }
                 dropOverlay(overlay);
@@ -758,11 +812,11 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             if (app === null) return;
             const request = driverNavigatorRequest(readDriverNavigatorRequest(app), Number(Clock.elapsedRealtime()));
             if (request === null || request.id === driverRequest) return;
-            driverRequest = request.id;
             if (request.operation === 'open') {
                 reopenAppAfter = Date.now() + 9000;
-                controller.releaseApp();
+                if (!controller.releaseApp()) return;
             }
+            driverRequest = request.id;
         }
 
         function releaseForPair(component) {
@@ -781,9 +835,9 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
 
         function configure(key) {
             const [component, widget, percent, dpi] = key === null ? [null, null, 100, 160] : JSON.parse(key);
+            if (configuredApp !== component) appFailedAt = -Infinity;
             configuredApp = component;
             appDpi = dpi;
-            if (key !== applied) failedApp = null;
             const nextScale = percent / 100;
             if (nextScale !== scale) {
                 scale = nextScale;
@@ -795,30 +849,33 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             releaseForDriver(component);
             releaseForPair(component);
             controller.configure(component ?? widget, component === null ? null : widget);
+            widgetCheckedAt = widget === null ? null : Date.now();
             if (widget === null) {
                 try { widgets?.release(); } catch (error) { report('widget', error); }
             }
-            applied = key;
+            applied = component === null && !cleanFailedMount() ? undefined : key;
         }
 
         let queued = false;
         function refresh() {
             if (queued || disposed) return;
             queued = true;
-            Java.scheduleOnMainThread(() => {
-                try {
-                    if (!disposed) configure(configured());
-                } catch (error) { report('refresh', error); }
-                finally { queued = false; }
-            });
+            try {
+                Java.scheduleOnMainThread(() => {
+                    try { if (!disposed) configure(configured()); }
+                    catch (error) { report('refresh', error); }
+                    finally { queued = false; }
+                });
+            } catch (error) { queued = false; throw error; }
         }
 
-        let notifications = null, shownTarget = null;
-        try {
+        let notifications = null, notificationsFailedAt = -Infinity, shownTarget = null;
+        function notificationService() {
             const binder = Java.use('android.os.ServiceManager').getService('notification');
-            notifications = Java.cast(Java.use('android.app.INotificationManager$Stub').asInterface(binder),
+            if (binder === null) throw failure('notification_service');
+            return Java.cast(Java.use('android.app.INotificationManager$Stub').asInterface(binder),
                 Java.use('android.app.INotificationManager'));
-        } catch (error) { report('notifications', error); }
+        }
 
         function active(name) {
             const caller = String(ActivityThread.currentApplication().getPackageName());
@@ -847,37 +904,45 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             const name = controller.notificationPackage();
             if (name !== shownTarget) { shownTarget = name; shown = ''; }
             // Cards showing the navigator's widget need no notification text.
-            if (name === null || notifications === null || textCards === 0) { shown = ''; return; }
-            const item = active(name);
+            if (name === null || textCards === 0) { shown = ''; return; }
+            if (!cardRetryDue(notificationsFailedAt)) return;
+            let item = null;
+            try {
+                notifications ??= notificationService();
+                item = active(name);
+            } catch (error) {
+                report('notifications', error);
+                notifications = null;
+                notificationsFailedAt = Date.now();
+            }
             const lines = guidanceLines(item);
             const key = item === null ? '' : JSON.stringify([item.postTime, lines]);
             if (key === shown) return;
-            shown = key;
             const notification = item === null ? null : retain(item.notification);
-            Java.scheduleOnMainThread(() => {
-                const next = item === null ? null : {name, lines, notification};
-                if (disposed) { notification?.$dispose(); return; }
-                try { controller.show(next); }
-                catch (error) { report('render', error); }
-                current?.notification?.$dispose();
-                current = next;
-            });
+            try {
+                Java.scheduleOnMainThread(() => {
+                    const next = item === null ? null : {name, lines, notification};
+                    if (disposed) { notification?.$dispose(); return; }
+                    try { controller.show(next); }
+                    catch (error) { report('render', error); }
+                    current?.notification?.$dispose();
+                    current = next;
+                });
+                shown = key;
+            } catch (error) { notification?.$dispose(); throw error; }
         }
 
         timer = setInterval(() => Java.perform(() => {
             try {
                 const key = configured();
-                if (key !== applied || configuredApp !== null) refresh();
+                if (key !== applied || configuredApp !== null ||
+                    (widgetCheckedAt !== null && cardRetryDue(widgetCheckedAt))) refresh();
             }
             catch (error) { report('refresh', error); }
         }), 1000);
         poll = setInterval(() => Java.perform(() => {
             try { pollNotifications(); }
-            catch (error) {
-                // Without notification access the card keeps the navigator's tile.
-                report('notifications', error);
-                notifications = null;
-            }
+            catch (error) { report('notifications', error); }
         }), POLL_MS);
 
         Java.choose('com.qinggan.app.launcher.homecard.HomeNaviCardView', {

@@ -10,7 +10,8 @@ const source = ['report.js', 'action-preflight.js', 'home-app-card.js', 'home-na
 function load(extra = {}) {
     const logs = [];
     const context = {console: {log: line => logs.push(line)}, setInterval: () => 0, clearInterval() {}, ...extra};
-    const api = vm.runInNewContext(source + '\n({cardPackage, homeAppComponent, homeAppDpi, homeAppPairRequest, canHostHomeApp, pickNotification, guidanceLines, createHomeCardController,' +
+    const adapter = extra.appCard ? '\ncreateHomeAppCard = () => appCard;' : '';
+    const api = vm.runInNewContext(source + adapter + '\n({cardPackage, homeAppComponent, homeAppDpi, homeAppPairRequest, canHostHomeApp, pickNotification, guidanceLines, createHomeCardController,' +
         ' installHomeNavigationCard, createReporter, CARD_MARK, pickWidget, widgetScale})', context);
     return {api, logs};
 }
@@ -280,6 +281,7 @@ test('collected cards are forgotten on the next configuration', () => {
 // Adapter: the factory classes and views as plain objects.
 function adapterHarness(options = {}) {
     const timers = [];
+    let now = 0;
     const hooks = {};
     const events = [];
     const config = {value: options.config ?? {schema: 1, homeCard: {package: NAVI}}};
@@ -298,10 +300,16 @@ function adapterHarness(options = {}) {
             setText: {overload: () => ({call(target, value) { target.text = value; }})},
             setVisibility(value) { this.visibility = value; }, setContentDescription(value) { this.description = value; },
             setImageDrawable(value) { this.drawable = value; },
-            addView(child) { this.children.push(child); child.parent = this; },
+            addView(child) {
+                this.children.push(child);
+                child.parent = this;
+                if (options.failMount && child.embedded) throw Error('window attachment failed');
+            },
             removeAllViews() { this.children = []; },
             getChildCount() { return this.children.length; }, getChildAt(i) { return this.children[i]; },
-            removeViewAt(i) { this.children.splice(i, 1); }, indexOfChild(child) { return this.children.indexOf(child); },
+            removeViewAt(i) { this.children.splice(i, 1)[0].parent = null; },
+            removeView(child) { const i = this.indexOfChild(child); if (i >= 0) this.removeViewAt(i); },
+            indexOfChild(child) { return this.children.indexOf(child); },
             getContext: () => appContext, equals(other) { return other === this; }, $dispose() {},
             getParent() { return this.parent ?? null; },
             ...extra
@@ -418,10 +426,15 @@ function adapterHarness(options = {}) {
             assert.ok(classes[name], name);
             return classes[name];
         },
-        cast: value => value, retain: value => value, array: (type, values) => ({type, values}), perform: fn => fn(), scheduleOnMainThread: fn => fn(),
+        cast: value => value, retain: value => value, array: (type, values) => ({type, values}), perform: fn => fn(),
+        scheduleOnMainThread(fn) {
+            if (options.failSchedule) throw Error('UI temporarily unavailable');
+            fn();
+        },
         choose(name, callbacks) { callbacks.onMatch(card); callbacks.onComplete(); }
     };
-    const {api, logs} = load({setInterval: (fn, ms) => { timers.push({fn, ms}); return timers.length; }});
+    const {api, logs} = load({setInterval: (fn, ms) => { timers.push({fn, ms}); return timers.length; },
+        Date: {now: () => now}, appCard: options.appCard});
     const result = api.installHomeNavigationCard(Java, {
         readConfig: () => config.value,
         launch: (context, component) => { launched.push(component); return true; },
@@ -432,7 +445,8 @@ function adapterHarness(options = {}) {
         getActionMasked: () => action, getRawX: () => x, getRawY: () => y
     });
     mapLayout.playSoundEffect = () => events.push(['sound']);
-    return {api, logs, result, card, overlay, hooks, events, launched, config, timers, touch, notifications, mapLayout, widget};
+    return {api, logs, result, card, overlay, hooks, events, launched, config, timers, touch, notifications, mapLayout, widget,
+        advance(ms) { now += ms; }};
 }
 
 test('the adapter covers the live card, announces readiness and pauses Baidu', () => {
@@ -510,13 +524,21 @@ test('the navigator notification fills the card and its removal brings the tile 
 });
 
 test('denied notification access keeps the tile and is reported once', () => {
-    const h = adapterHarness({notificationsDenied: true});
+    const options = {notificationsDenied: true};
+    const h = adapterHarness(options);
     const poll = h.timers.find(timer => timer.ms === 2000).fn;
     poll();
     poll();
     assert.deepEqual(h.logs.filter(line => line.startsWith('OVC_HOME_CARD_ERROR')),
         ['OVC_HOME_CARD_ERROR stage=notifications kind=SecurityException']);
     assert.equal(h.overlay().children[0].children[1].text, 'Yandex Navigator');
+    options.notificationsDenied = false;
+    h.notifications.list = [{getPackageName: () => NAVI, getPostTime: () => 12, getNotification: () => ({
+        flags: {value: 2}, getLargeIcon: () => null, extras: {value: {getCharSequence: key => key === 'android.title' ? '300 m' : null}}
+    })}];
+    h.advance(30_000);
+    poll();
+    assert.equal(h.overlay().children[0].children[1].text, '300 m');
 });
 
 test('restoreAll is the detach handshake and dispose unhooks everything', () => {
@@ -538,6 +560,103 @@ test('a launcher without the factory card reports it and installs nothing', () =
 const provider = (name, minWidth, minHeight) => ({minWidth: {value: minWidth}, minHeight: {value: minHeight},
     provider: {value: {name, equals(other) { return other?.name === name; }}}});
 const TRAFFIC = [provider('2x1', 180, 40), provider('2x2', 110, 110), provider('5x2', 320, 110)];
+
+test('a missing navigator and a temporarily refused widget recover on the existing settings', () => {
+    const options = {noNavigator: true, refuseBind: true, widgets: TRAFFIC};
+    const h = adapterHarness(options), refresh = h.timers.find(timer => timer.ms === 1000).fn;
+    assert.equal(h.overlay(), null);
+    options.noNavigator = false;
+    h.advance(30_000); refresh();
+    const tile = h.overlay();
+    assert.equal(tile.children[0].children[1].text, 'Yandex Navigator');
+    h.widget.refuse = false;
+    h.advance(30_000); refresh();
+    assert.equal(h.overlay(), tile);
+    assert.equal(tile.children[1].kind, 'widget');
+    h.advance(30_000); refresh();
+    assert.equal(h.widget.created, 1);
+});
+
+test('a failed UI post does not block the next configuration refresh', () => {
+    const options = {}, h = adapterHarness(options), refresh = h.timers.find(timer => timer.ms === 1000).fn;
+    h.config.value = {schema: 1};
+    options.failSchedule = true;
+    refresh();
+    assert.ok(h.overlay());
+    options.failSchedule = false;
+    refresh();
+    assert.equal(h.overlay(), null);
+});
+
+test('a partially attached app window keeps its handle until a failed release can be retried', () => {
+    const component = NAVI + '/.NavigatorActivity', views = [];
+    const options = {failMount: true, failRelease: true, config: {schema: 1, homeCard: {component}}};
+    options.appCard = {
+        canLaunch: () => true,
+        create(card, target) {
+            const view = {embedded: true, getParent() { return this.parent; },
+                getTag() { return this.tag; }, setTag(tag) { this.tag = tag; },
+                equals(other) { return this === other; }, $dispose() { this.disposed = true; }};
+            views.push(view);
+            return {target, view};
+        },
+        release() { if (options.failRelease) throw Error('release unavailable'); }
+    };
+    const h = adapterHarness(options);
+    assert.equal(views.length, 1);
+    assert.equal(views[0].disposed, undefined);
+    assert.equal(h.result.restoreAll(), false);
+    options.failRelease = false;
+    assert.equal(h.result.restoreAll(), true);
+    assert.equal(views[0].disposed, true);
+    assert.equal(h.card.indexOfChild(views[0]), -1);
+    options.failMount = false;
+    h.advance(30_000);
+    h.timers.find(timer => timer.ms === 1000).fn();
+    assert.equal(views.length, 2);
+});
+
+test('a crashed embedded Navigator is released once and returns after a pause with or without a fallback tile', () => {
+    for (const fallback of [null, NAVI]) {
+        const component = NAVI + '/.NavigatorActivity';
+        const hosts = [];
+        let crashed = false;
+        const appCard = {
+            canLaunch: () => true,
+            create(card, target) {
+                const view = {getTag() { return this.tag; }, setTag(tag) { this.tag = tag; },
+                    equals(other) { return this === other; }, $dispose() {}};
+                const host = {view, target};
+                hosts.push(host);
+                return host;
+            },
+            update(card, host) { host.failed = crashed; return !crashed; },
+            release(view) {
+                if (!hosts.some(host => host.view === view)) return;
+                assert.equal(view.released, undefined);
+                view.released = true;
+            }
+        };
+        const h = adapterHarness({appCard, config: {schema: 1, homeCard: {component, package: fallback}}});
+        const refresh = h.timers.find(timer => timer.ms === 1000).fn;
+        refresh();
+        assert.equal(hosts.length, 1);
+        crashed = true;
+        refresh();
+        assert.equal(hosts[0].view.released, true);
+        if (fallback) {
+            h.touch(0, 0, 0); h.touch(1, 0, 0);
+            assert.equal(h.launched.length, 1);
+        }
+        crashed = false;
+        h.advance(29_999); refresh();
+        assert.equal(hosts.length, 1);
+        h.advance(1); refresh();
+        assert.equal(hosts.length, 2);
+        assert.equal(h.result.releaseForLaunch(component), true);
+        assert.equal(hosts[1].view.released, true);
+    }
+});
 
 test('the navigator traffic widget fills the card when the navigator has one', () => {
     const h = adapterHarness({widgets: TRAFFIC});

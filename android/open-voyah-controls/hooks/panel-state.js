@@ -4,6 +4,7 @@ import { createReporter } from './report.js';
 // Plain tag of every button added to a lowered menu, followed by its slot. It keeps the button recognisable when the
 // instance that added it is gone (an agent unloaded without restoring) or has lost track of it.
 const LOWERED_TAG = 'org.openvoyah.controls.lowered:';
+const PANEL_RECHECK_MS = 30_000;
 // Keyed tags that the OEM click reads from a normal-panel button (`startAppBySubType` takes the subtype). An added
 // button carries its mirror's, so OEM code that reaches it without the agent still finds them.
 const OEM_TAGS = ['screen_up_item_app_sub_type', 'screen_up_item_package', 'screen_up_item_icon'];
@@ -41,6 +42,7 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
     const bars = [];
     let drawIcon, theme, lowered = null;
     let ready = false, disposed = false, queued = false, applied = '';
+    let lastCheck = -Infinity;
     if (lifecycle.lowered) {
         // Without these the normal panel still works; the lowered menu keeps only its own Home.
         try {
@@ -190,10 +192,10 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
         }
     }
 
-    function restoreBar(bar, slot = null) {
+    function restoreBar(bar, views = bar.views) {
         let restored = restoreSelection(bar);
         bar.views = bar.views.filter(entry => {
-            if (slot !== null && entry.slot !== slot) return true;
+            if (!views.includes(entry)) return true;
             if (!restoreView(entry)) { restored = false; return true; }
             forgetView(entry);
             return false;
@@ -222,11 +224,15 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                 const action = actionFor(config, slot);
                 const mirror = action && viewField(nav, field);
                 if (!mirror || mirror.getId() <= 0 || !ownsView(nav, mirror, slot)) continue;
-                const info = resolve(manager, action);
-                if (info !== null) buttons.push({slot, action, mirror, info});
+                const existing = bar.views.find(entry => entry.added && entry.slot === slot);
+                if (existing) buttons.push({view: dereference(existing.view, View)});
+                else {
+                    const info = resolve(manager, action);
+                    if (info !== null) buttons.push({field, slot, action, mirror, info});
+                }
             } catch (error) { report('lowered', error, {slot}); }
         }
-        if (!buttons.length) return true;
+        if (buttons.every(button => button.view)) return true;
         try {
             const size = anchor.getLayoutParams();
             const [width, height] = [size.width.value, size.height.value];
@@ -235,21 +241,31 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
             const room = frame - group.getPaddingTop() - group.getPaddingBottom() - (buttons.length + 1) * height;
             const gap = frame > 0 ? Math.max(0, Math.min(layout.gap, Math.floor(room / buttons.length))) : layout.gap;
             const params = Java.cast(group.getLayoutParams(), lowered.Margins);
-            bar.layout = {group: reference(group), margins: [params.topMargin.value, params.bottomMargin.value]};
+            bar.layout ??= {group: reference(group), margins: [params.topMargin.value, params.bottomMargin.value]};
             // The menu centres its group; the group's own margins would push the added buttons off the frame.
             params.topMargin.value = 0;
             params.bottomMargin.value = 0;
             group.setLayoutParams(params);
             let position = index + 1;
-            for (const {slot, action, mirror, info} of buttons) {
+            for (const {view: existing, field, slot, action, mirror, info} of buttons) {
+                if (existing) {
+                    const place = Java.cast(existing.getLayoutParams(), lowered.Params);
+                    if (place.topMargin.value !== gap) {
+                        place.topMargin.value = gap;
+                        existing.setLayoutParams(place);
+                    }
+                    position = group.indexOfChild(existing) + 1;
+                    continue;
+                }
                 // The OEM button class logs the resource name of its id on every touch, so the button reuses the
                 // id of the normal-panel view it stands for. Ids only need to be unique within this group.
-                const view = lowered.Button.$new.overload('android.content.Context', 'android.util.AttributeSet', 'int')
-                    .call(lowered.Button, anchor.getContext(), null, 0);
-                const entry = {slot, view: reference(view), mirror: reference(mirror), action, added: true,
-                    changedHold: false, active: false, icon: null};
-                bar.views.push(entry);
+                let entry = null;
                 try {
+                    const view = lowered.Button.$new.overload('android.content.Context', 'android.util.AttributeSet', 'int')
+                        .call(lowered.Button, anchor.getContext(), null, 0);
+                    entry = {field, slot, view: reference(view), mirror: reference(mirror), action, added: true,
+                        changedHold: false, active: false, icon: null};
+                    bar.views.push(entry);
                     view.setId(mirror.getId());
                     view.setTag(lowered.Text.$new(LOWERED_TAG + slot));
                     copyOemTags(anchor, mirror, view);
@@ -270,12 +286,12 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                     entry.active = true;
                 } catch (error) {
                     report('lowered', error, {slot});
-                    if (!dropAdded(bar, entry)) return false;
+                    if (entry && !dropAdded(bar, entry)) return false;
                 }
             }
         } catch (error) {
             report('lowered', error);
-            return dropAdded(bar);
+            return dropAdded(bar) && restoreLayout(bar);
         }
         return restoreLayout(bar);
     }
@@ -302,8 +318,6 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
         }
     }
 
-    // A lowered menu that cannot take our buttons keeps its own Home; only a failed cleanup asks for a retry,
-    // so a persistent failure does not redraw the whole panel every second.
     function dropAdded(bar, only = null) {
         bar.views = bar.views.filter(entry => {
             if (!entry.added || (only !== null && entry !== only)) return true;
@@ -311,11 +325,23 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
             forgetView(entry);
             return false;
         });
-        return !bar.views.some(entry => entry.added && (only === null || entry === only)) && restoreLayout(bar);
+        return !bar.views.some(entry => entry.added && (only === null || entry === only));
     }
 
-    function refresh(nav, bar, config) {
-        if (!restoreBar(bar)) return false;
+    // The launcher can replace a view or detach its lowered menu while the assignments stay the same.
+    function staleView(nav, entry) {
+        const view = dereference(entry.view, View);
+        const mirror = viewField(nav, entry.field);
+        if (!entry.active || view === null || mirror === null || !view.isLongClickable()) return true;
+        if (drawIcon && !entry.icon?.current.equals(view.getBackground())) return true;
+        if (!entry.added) return !mirror.equals(view);
+        const group = viewField(nav, lowered.screens[nav.mScreenId.value].group);
+        return !mirror.equals(entry.mirror.get()) || !group?.equals(view.getParent());
+    }
+
+    function refresh(nav, bar, config, repair = false) {
+        const obsolete = repair ? bar.views.filter(entry => staleView(nav, entry)) : bar.views;
+        if ((!repair || obsolete.length > 0) && !restoreBar(bar, obsolete)) return false;
         const slots = panels[nav.mScreenId.value];
         if (!slots || config?.enabled !== true) return true;
         const manager = contextOf(nav).getPackageManager();
@@ -324,11 +350,11 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
             if (action === null) continue;
             try {
                 const view = viewField(nav, field);
-                if (view === null || !ownsView(nav, view, slot)) continue;
+                if (view === null || findView(bar, view)?.active || !ownsView(nav, view, slot)) continue;
                 const info = resolve(manager, action);
                 if (info === null) continue;
                 const entry = {
-                    slot, view: reference(view), action, changedHold: !view.isLongClickable(), active: false, icon: null
+                    field, slot, view: reference(view), action, changedHold: !view.isLongClickable(), active: false, icon: null
                 };
                 bar.views.push(entry);
                 try {
@@ -352,14 +378,14 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                     entry.active = true;
                 } catch (error) {
                     report('apply', error, {slot});
-                    if (!restoreBar(bar, slot)) return false;
+                    if (!restoreBar(bar, [entry])) return false;
                 }
             } catch (error) { report('refresh', error, {slot}); }
         }
         try { return addLowered(nav, bar, config, manager); }
         catch (error) {
             report('lowered', error);
-            return dropAdded(bar);
+            return dropAdded(bar) && restoreLayout(bar);
         }
     }
 
@@ -422,23 +448,34 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
         let complete = true;
         for (let i = bars.length - 1; i >= 0; i--) {
             const bar = bars[i];
-            const nav = dereference(bar.owner, Nav);
-            if (nav === null || bar.released) {
-                if (!restoreBar(bar)) { complete = false; continue; }
-                bar.owner.$dispose();
-                bars.splice(i, 1);
-            } else if (!update(nav, bar)) complete = false;
+            try {
+                const nav = dereference(bar.owner, Nav);
+                if (nav === null || bar.released) {
+                    if (!restoreBar(bar)) { complete = false; continue; }
+                    bar.owner.$dispose();
+                    bars.splice(i, 1);
+                } else if (!update(nav, bar)) complete = false;
+            } catch (error) {
+                complete = false;
+                report('refresh', error);
+            }
         }
         return complete;
     }
 
-    // Reclaim collected bars without reapplying unchanged live views.
+    function checkDue(config) {
+        const elapsed = Date.now() - lastCheck;
+        return config?.enabled === true && bars.length > 0 && (elapsed < 0 || elapsed >= PANEL_RECHECK_MS);
+    }
+
+    // A temporarily missing activity or button can return between configuration and theme changes.
     const timer = setInterval(() => Java.perform(() => {
         if (!ready || disposed || queued) return;
         try {
             const app = ActivityThread.currentApplication();
-            const changed = app !== null && signature(readConfig(app)).key !== applied;
-            if (!changed && !lifecycle.startup?.pending() &&
+            const config = app === null ? null : readConfig(app);
+            const changed = app !== null && signature(config).key !== applied;
+            if (!changed && !checkDue(config) && !lifecycle.startup?.pending() &&
                 !bars.some(bar => bar.released || bar.owner.get() === null)) return;
             queued = true;
             Java.scheduleOnMainThread(() => {
@@ -449,8 +486,10 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                     const config = readConfig(current);
                     const {key, token} = signature(config);
                     const changed = key !== applied;
+                    const repair = !changed && checkDue(config);
+                    if (changed || repair) lastCheck = Date.now();
                     const complete = visitBars((nav, bar) => {
-                        if (changed && !refresh(nav, bar, config)) return false;
+                        if ((changed || repair) && !refresh(nav, bar, config, repair)) return false;
                         if (config?.enabled === true && nav.mScreenId.value === 0 && lifecycle.startup?.pending()) {
                             for (const entry of bar.views) {
                                 if (!entry.active) continue;
@@ -462,11 +501,12 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                         return true;
                     });
                     if (changed && complete) {
-                        applied = key;
                         if (token) {
-                            if (lifecycle.restored) lifecycle.restored(token);
-                            else console.log('OVC_PANEL_ICONS_RESTORED ' + token);
+                            if (lifecycle.restored) {
+                                if (lifecycle.restored(token) === false) return;
+                            } else console.log('OVC_PANEL_ICONS_RESTORED ' + token);
                         }
+                        applied = key;
                     }
                 } catch (error) { report('refresh', error); }
                 finally { queued = false; }
@@ -527,10 +567,6 @@ export function installPanelState(Java, Nav, panels, readConfig, actionFor, buil
                 if (view !== null) result.push({slot: entry.slot, view, group});
             }
             return result;
-        },
-        failed(nav, slot) {
-            const bar = findBar(nav);
-            if (bar) restoreBar(bar, slot);
         },
         finishScan() {
             if (disposed) return false;

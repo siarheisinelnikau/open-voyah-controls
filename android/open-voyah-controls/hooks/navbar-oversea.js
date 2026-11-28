@@ -83,24 +83,22 @@ export function installOversea(Java, onNavigation = () => {}, startup, report = 
                     });
                 click.implementation = function (view) {
                     if (nativeClick?.equals(view)) return click.call(this, view);
-                    let slot, action;
+                    let slot, candidate;
                     try {
                         slot = slotFor(scope, this, view);
-                        const candidate = slot && actionFor(readConfig(contextOf()), slot);
-                        if (candidate && scope.state.active(this, view, candidate)) action = candidate;
-                        if (action && launch(contextOf(), layout.screen, action)) {
-                            if (slot === 'navbar01' && action.kind === 'LAUNCH_APP') {
-                                try { onNavigation(contextOf(), action.component.split('/')[0]); } catch (_) { }
+                        candidate = slot && actionFor(readConfig(contextOf()), slot);
+                        if (candidate && scope.state.active(this, view, candidate) && launch(contextOf(), layout.screen, candidate)) {
+                            if (slot === 'navbar01' && candidate.kind === 'LAUNCH_APP') {
+                                try { onNavigation(contextOf(), candidate.component.split('/')[0]); } catch (_) { }
                             }
                             return;
                         }
                     } catch (error) { report('click', error, slot ? {slot} : {}); }
-                    if (action) {
-                        try { scope.state.failed(this, slot); }
-                        catch (error) { report('restore', error, {slot}); }
+                    try { return click.call(this, view); }
+                    catch (error) {
+                        if (!candidate) throw error;
+                        report('fallback', error, {slot});
                     }
-                    // Call OEM code exactly once if unmapped, disabled, or the replacement failed.
-                    return click.call(this, view);
                 };
                 // Constructors cover a recreated passenger bar after sleep or launcher changes.
                 for (const constructor of Nav.$init.overloads) {

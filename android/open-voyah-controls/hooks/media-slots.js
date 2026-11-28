@@ -9,6 +9,18 @@ const SOURCE_CLASS = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
 // AudioManager.STREAM_MUSIC, the stream of every media source the cards show.
 export const MEDIA_STREAM = 3;
 
+/** Delay another activation of the same sources after rollback. A settings change takes effect immediately. */
+export function mediaActivationRetry() {
+    let failure = null;
+    return {
+        pending(key, now) {
+            if (failure && (failure.key !== key || now < failure.at || now - failure.at >= 15_000)) failure = null;
+            return failure !== null;
+        },
+        defer(key, now) { failure = {key, at: now}; }
+    };
+}
+
 /**
  * Media sources of the framework's `com.qinggan.media.helper.MediaEnum` that no code path of either card uses
  * (checked in the decompiled 1.0.6 launcher and the instrument card 1.0: SYSTEM_BT_MUSIC has no reference, DAB is
