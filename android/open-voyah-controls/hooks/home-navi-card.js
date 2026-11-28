@@ -605,6 +605,8 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             addOverlay(ref, name, fallback) {
                 const card = dereference(ref);
                 if (card === null) throw failure('card_gone');
+                if (!cleanFailedMount()) return null;
+                removeMarked(card);
                 const appTarget = name.includes('/') ? name : null;
                 if (appTarget !== null && fallback === null) {
                     const host = mountApp(card, appTarget, card);
@@ -612,7 +614,6 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
                     return {host, views: {root: host.view}};
                 }
                 name = fallback ?? name;
-                removeMarked(card);
                 const context = card.getContext();
                 const density = context.getResources().getDisplayMetrics().density.value;
                 const root = FrameLayout.$new(context);
@@ -685,15 +686,16 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             },
             updateOverlay(ref, overlay) {
                 const card = dereference(ref);
+                if (card === null || Java.cast(card, ViewGroup).indexOfChild(overlay.views.root) < 0) return false;
                 if (!overlay.host && !overlay.widget && cardRetryDue(overlay.widgetCheckedAt)) {
                     try { attachWidget(overlay); } catch (error) { report('widget', error); }
                 }
                 if (overlay.appTarget && !overlay.host) {
-                    if (card !== null) overlay.host = mountApp(card, overlay.appTarget, overlay.views.root);
+                    overlay.host = mountApp(card, overlay.appTarget, overlay.views.root);
                     return true;
                 }
                 if (!overlay.host) return true;
-                const active = card !== null && !overlay.host.released && appCard.update(card, overlay.host, appDpi);
+                const active = !overlay.host.released && appCard.update(card, overlay.host, appDpi);
                 if (overlay.host.failed) appFailedAt = Date.now();
                 if (!active && overlay.appTarget) {
                     releaseApp(overlay);

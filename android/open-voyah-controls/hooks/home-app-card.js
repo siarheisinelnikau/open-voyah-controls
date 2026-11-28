@@ -1,7 +1,8 @@
 import { createActionPreflight } from './action-preflight.js';
 
 const COMPONENT = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\/[A-Za-z0-9_.$]+$/;
-const LAUNCH_TIMEOUT_MS = 7000;
+const DISPLAY_TIMEOUT_MS = 7_000;
+const LAUNCH_TIMEOUT_MS = 15_000;
 export const HOME_APP_PAIR_REQUEST = 'org.openvoyah.controls.homeAppPairRequest';
 
 export function homeAppComponent(config) {
@@ -42,6 +43,7 @@ export function createHomeAppCard(Java, report) {
     const Intent = Java.use('android.content.Intent');
     const Clock = Java.use('android.os.SystemClock');
     const SurfaceView = Java.use('android.view.SurfaceView');
+    const FrameLayout = Java.use('android.widget.FrameLayout');
     const taskDisplay = RunningTask.class.getField('displayId');
     const launchable = createActionPreflight(Java, intent => intent);
     let active = null;
@@ -67,6 +69,18 @@ export function createHomeAppCard(Java, report) {
         return result;
     }
 
+    function waiting(host) {
+        if (Number(Clock.elapsedRealtime()) < host.deadline) return true;
+        host.failed = true;
+        console.log('OVC_HOME_APP outcome=timeout');
+        return false;
+    }
+
+    function releaseWindow(view) {
+        Java.cast(view, ActivityView).release();
+        if (active?.view.equals(view)) active = null;
+    }
+
     return {
         canLaunch(context, target) { return intentFor(context, target) !== null; },
         create(card, target, radius) {
@@ -87,7 +101,7 @@ export function createHomeAppCard(Java, report) {
                 Java.cast(surface, SurfaceView).setZOrderOnTop(true);
                 view.setCornerRadius(radius);
                 view.setAlpha(0);
-                const host = {view: Java.retain(view), target, pkg, deadline: Number(Clock.elapsedRealtime()) + LAUNCH_TIMEOUT_MS,
+                const host = {view: Java.retain(view), target, pkg, deadline: Number(Clock.elapsedRealtime()) + DISPLAY_TIMEOUT_MS,
                     display: -1, ready: false, failed: false};
                 active = host;
                 return host;
@@ -97,7 +111,8 @@ export function createHomeAppCard(Java, report) {
             }
         },
         update(card, host, dpi) {
-            if (!card.isAttachedToWindow() || host.view.getParent() === null) return false;
+            if (!card.isAttachedToWindow() || !host.view.isAttachedToWindow() ||
+                (card.getWindowVisibility() === 0 && !card.isShown())) return false;
             try {
                 const {view, pkg} = host;
                 const context = card.getContext();
@@ -107,37 +122,38 @@ export function createHomeAppCard(Java, report) {
                     virtual.resize(card.getWidth(), card.getHeight(), dpi);
                     host.dpi = dpi;
                 }
-                if (host.ready) {
+                if (host.display >= 0) {
+                    if (taskDisplays.includes(host.display)) {
+                        if (!host.ready) {
+                            view.setAlpha(1);
+                            host.ready = true;
+                            console.log('OVC_HOME_APP outcome=ready');
+                        }
+                        return true;
+                    }
+                    if (!host.ready) return waiting(host);
                     host.failed = taskDisplays.length === 0;
-                    return taskDisplays.includes(host.display);
-                }
-                if (Number(Clock.elapsedRealtime()) >= host.deadline) {
-                    host.failed = true;
-                    console.log('OVC_HOME_APP outcome=timeout');
                     return false;
                 }
-                if (host.display < 0) {
-                    if (!card.isShown() || !card.hasWindowFocus() || card.getWindowVisibility() !== 0) return false;
-                    if (virtual === null) return true;
-                    const display = virtual.getDisplay().getDisplayId();
-                    const intent = intentFor(context, host.target);
-                    const manager = Java.cast(context.getSystemService(ActivityManager.class), ActivityManager);
-                    if (!canHostHomeApp(taskDisplays)) return false;
-                    if (display <= 0 || intent === null || !manager.isActivityStartAllowedOnDisplay(context, display, intent)) {
-                        host.failed = true;
-                        console.log('OVC_HOME_APP outcome=denied');
-                        return false;
-                    }
-                    host.display = display;
-                    try { view.startActivity.overload('android.content.Intent').call(view, intent); }
-                    catch (error) {
-                        // The OEM can report an error after moving the task. Confirm where it landed before release.
-                        report('app_launch', error);
-                    }
-                } else if (taskDisplays.includes(host.display)) {
-                    view.setAlpha(1);
-                    host.ready = true;
-                    console.log('OVC_HOME_APP outcome=ready');
+                if (!card.isShown() || !card.hasWindowFocus() || card.getWindowVisibility() !== 0) return false;
+                const display = virtual?.getDisplay();
+                if (!display) return waiting(host);
+                if (!canHostHomeApp(taskDisplays)) return false;
+                const id = display.getDisplayId();
+                const intent = intentFor(context, host.target);
+                const manager = Java.cast(context.getSystemService(ActivityManager.class), ActivityManager);
+                if (id <= 0 || intent === null || !manager.isActivityStartAllowedOnDisplay(context, id, intent)) {
+                    host.failed = true;
+                    console.log('OVC_HOME_APP outcome=denied');
+                    return false;
+                }
+                host.display = id;
+                // The surface can take several polls to appear on cold Home startup. Give the activity its own deadline.
+                host.deadline = Number(Clock.elapsedRealtime()) + LAUNCH_TIMEOUT_MS;
+                try { view.startActivity.overload('android.content.Intent').call(view, intent); }
+                catch (error) {
+                    // The OEM can report an error after moving the task. Confirm where it landed before release.
+                    report('app_launch', error);
                 }
                 return true;
             } catch (error) {
@@ -147,9 +163,15 @@ export function createHomeAppCard(Java, report) {
             }
         },
         release(view) {
-            if (!ActivityView.class.isInstance(view)) return;
-            Java.cast(view, ActivityView).release();
-            if (active?.view.equals(view)) active = null;
+            if (ActivityView.class.isInstance(view)) releaseWindow(view);
+            else if (FrameLayout.class.isInstance(view)) {
+                // A previous session's marked widget container can still own its embedded display after detaching.
+                const root = Java.cast(view, FrameLayout);
+                for (let i = root.getChildCount() - 1; i >= 0; i--) {
+                    const child = root.getChildAt(i);
+                    if (ActivityView.class.isInstance(child)) releaseWindow(child);
+                }
+            }
         }
     };
 }
