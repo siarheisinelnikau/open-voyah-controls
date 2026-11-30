@@ -8,7 +8,7 @@ The inventory counts setting controls and configuration entry points. Repeated r
 
 The shared dialog owns its animation and replay. These examples use sample data. The animation stops when the dialog closes or its lifecycle is hidden, and the final comparison is immediately visible with screen animations off.
 
-## Home screen and apps (48)
+## Home and cards (43)
 
 App grid and its desktop, wallpaper, layout, icon, hide and permission editors. The factory home controls depend on firmware. Widget scale and settings require the Navigator card. The weather city appears when weather is enabled. [SettingGuidesHome.kt](../app/src/main/kotlin/org/openvoyah/controls/presentation/theme/SettingGuidesHome.kt)
 
@@ -51,11 +51,6 @@ App grid and its desktop, wallpaper, layout, icon, hide and permission editors. 
 | City for the weather when the car's location is unknown | `home_weather_city` |
 | Voyah Music and Voyah Radio in the media card | `home_media_card_apps` |
 | Hide Funn Audio, Ximalaya and Yunting in the media card | `home_media_card_hide_online` |
-| Voyah Music and Voyah Radio on the instrument cluster | `home_cluster_card_apps` |
-| Large player view | `driver_media_layout` |
-| Compact navigation card | `driver_navigation_card` |
-| Show Yandex Navigator on the driver display | `driver_navigator_open` |
-| Restore media card | `driver_navigator_close` |
 | Hide from the app list | `apps_hide` |
 | Remove the white background (experimental) | `app_icon_plain` |
 | Reorder pinned apps | `apps_grid_reorder_pins` |
@@ -64,6 +59,18 @@ App grid and its desktop, wallpaper, layout, icon, hide and permission editors. 
 | Permissions | `apps_permissions` |
 | Add favorite | `desktop_info_phone_add` |
 | Use the app's icon | `app_icon_reset` |
+
+## Instrument cluster (5)
+
+The media and navigation groups own these guides. The Navigator window and its restore action retain their Android 11 capability gate. [Driver display](DRIVER_DISPLAY.md)
+
+| Setting | Resource key |
+| --- | --- |
+| Voyah Music and Voyah Radio on the instrument cluster | `home_cluster_card_apps` |
+| Large player view | `driver_media_layout` |
+| Compact navigation card | `driver_navigation_card` |
+| Show Yandex Navigator on the driver display | `driver_navigator_open` |
+| Restore media card | `driver_navigator_close` |
 
 ## Desktop card visibility and size (15)
 
@@ -94,7 +101,7 @@ The virtual display’s Details dialog, app-window profiles, central and second-
 | Setting | Resource key |
 | --- | --- |
 | Window service | `window_hook_title` |
-| Let Android reserve the panel strip (experimental) | `window_strip_title` |
+| Reserve space for the factory nav bar (experimental) | `window_strip_title` |
 | Minimum left margin | `app_window_panel_width` |
 | App width | `app_window_width` |
 | App scale (DPI) | `app_window_dpi` |
@@ -142,13 +149,21 @@ The virtual display’s Details dialog, app-window profiles, central and second-
 | Show in the dock | `app_pair_dock` |
 | Restore defaults | `app_window_restore` |
 
-## Hardware buttons, launcher panel and steering wheel (18)
+## Factory nav bar (2)
+
+The guides explain what happens to assigned launcher buttons on a tap or a hold. [SettingGuidesButtons.kt](../app/src/main/kotlin/org/openvoyah/controls/presentation/theme/SettingGuidesButtons.kt)
+
+| Setting | Resource key |
+| --- | --- |
+| Panel assignments enabled | `ui_69` |
+| Nav bar shortcut assignment | `ui_67` |
+
+## Hardware and steering wheel buttons (16)
 
 Includes assignment, input device, press type, recognition and timing controls. The service and configured bindings determine which rows are available. [SettingGuidesButtons.kt](../app/src/main/kotlin/org/openvoyah/controls/presentation/theme/SettingGuidesButtons.kt)
 
 | Setting | Resource key |
 | --- | --- |
-| Panel assignments enabled | `ui_69` |
 | Capture hardware buttons | `ui_43` |
 | Press | `oem_short` |
 | Hold | `oem_hold` |
@@ -159,7 +174,6 @@ Includes assignment, input device, press type, recognition and timing controls. 
 | Hold: 250–2000 ms | `ui_115` |
 | Debounce: 0–500 ms | `ui_116` |
 | OEM steering wheel buttons | `oem_steering` |
-| OEM panel buttons · Frida | `ui_67` |
 | Assignments | `ui_44` |
 | Enable button service | `button_service_enable` |
 | ＋ Detect a button press | `ui_53` |
@@ -167,7 +181,7 @@ Includes assignment, input device, press type, recognition and timing controls. 
 | Change intervals | `ui_59` |
 | Reset assignments | `ui_62` |
 
-## Quick actions (28)
+## Controls dock (28)
 
 The shortcut bar, wide and compact arrangements and installed app shortcuts. Some controls depend on the selected bar scope, collapse mode or enabled shortcuts. [SettingGuidesDock.kt](../app/src/main/kotlin/org/openvoyah/controls/presentation/theme/SettingGuidesDock.kt)
 

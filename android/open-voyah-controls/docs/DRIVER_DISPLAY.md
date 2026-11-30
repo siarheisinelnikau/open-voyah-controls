@@ -2,7 +2,7 @@
 
 ## Music
 
-Open **Settings → Home screen and apps → Factory home screen → Left area of the driver display**. Enable **Voyah Music and Voyah Radio on the instrument cluster** and **Large player view**. Start either companion player. The large view shows the source, title, artwork, artist when supplied, and progress when the session publishes a track duration.
+Open **Settings → Instrument cluster → Left area of the driver display**. Enable **Voyah Music and Voyah Radio on the instrument cluster** and **Large player view**. Start either companion player. The large view shows the source, title, artwork, artist when supplied, and progress when the session publishes a track duration.
 
 The left area is an Android media surface on the display in front of the driver. The original controls and steering media keys continue to receive their existing input. The visual layer adds no touch input. Turning the setting off returns to the stock card. Losing the supported media source, title, or visible card also returns to the stock view.
 
@@ -12,9 +12,9 @@ The agent fixture exercises the display, viewport, media and restoration rules. 
 
 ## Compact navigation card
 
-Open **Settings → Home screen and apps → Factory home screen → Left area of the driver display** and turn on **Compact navigation card**. For Yandex Navigator, allow Android notification access in **Settings → Sound and media → Media access** and enable background guidance notifications in Navigator. The card shows the turn arrow, distance and street while Navigator publishes an automotive maneuver notification. Notification layouts and fields were inspected in Navigator 31.1.5. An ongoing notice that only says navigation is running does not provide a maneuver.
+Open **Settings → Instrument cluster → Navigation in the left area** and turn on **Compact navigation card**. For Yandex Navigator, allow Android notification access in **Settings → Sound and media → Media access** and enable background guidance notifications in Navigator. The card shows the turn arrow, distance and street while Navigator publishes an automotive maneuver notification. Notification layouts and fields were inspected in Navigator 31.1.5. An ongoing notice that only says navigation is running does not provide a maneuver.
 
-The OEM navigation feed remains available through **Settings → Windows and screens → Virtual display and cluster → Navigation feed**. During live OEM guidance, the card shows the next road and maneuver distance when supplied. With just a distance it shows the distance. With only the current road it labels that road accordingly.
+Use **Voice commands** in this group to see the Navigator and Restart Navigator phrases. The OEM navigation feed remains available through **Settings → Windows and displays → Virtual display → Navigation feed**. During live OEM guidance, the card shows the next road and maneuver distance when supplied. With just a distance it shows the distance. With only the current road it labels that road accordingly.
 
 The card is centered in the visible OEM media area. At normal text scale the OEM feed uses a 288 × 112 dp card. With a Yandex arrow the card uses up to 380 dp of width and allows two street-name lines where there is enough height. Both the compact navigation card and the large player view are off by default and can be enabled independently. The view must be fully visible in `Cluster-Media-Display` and measure 320–1280 dp wide and 160–800 dp tall. Android 11 and the reviewed instrument-card APK and agent are required. The OEM navigation feed also requires the reviewed cluster APK and its allowed agent.
 
@@ -35,7 +35,7 @@ The agent fixture checks the 574 × 464 px host at density 1, including a center
 
 ## Yandex Navigator window
 
-On Android 11, open **Settings → Home screen and apps → Factory home screen → Left area of the driver display**. With the stock music card visible on the driver display and Yandex Navigator closed on other screens, select **Show Yandex Navigator on the driver display**. Use **Restore media card** to close it. The window shows the app's own Android Activity and accepts no touch from Controls.
+On Android 11, open **Settings → Instrument cluster → Navigation in the left area**. With the stock music card visible on the driver display and Yandex Navigator closed on other screens, select **Show Yandex Navigator on the driver display**. Use **Restore media card** to close it. The window shows the app's own Android Activity and accepts no touch from Controls.
 
 The existing authorized cluster-card worker owns the host view. It uses the visible stock music view's measured rectangle on the active `Cluster-Media-Display` and requires Android to permit the OEM process to create a private trusted display and start Navigator on it. The app keeps the stock card visible while awaiting a Navigator task on that display and a frame from the surface. An existing Navigator task is left in place.
 

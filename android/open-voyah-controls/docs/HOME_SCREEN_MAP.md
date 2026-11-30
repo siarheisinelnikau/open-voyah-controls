@@ -133,7 +133,7 @@ It then adds `FLAG_ACTIVITY_NEW_TASK` and calls `ActivityAnimUtils.startActivity
 
 ## Navigation card replacement
 
-Under **Settings → Home screen and apps → Factory home screen**, choose **App window in the Home navigation card** on Android 11. The picker lists installed launchable apps. Choose **Use the map card** to return to the saved map choice. **Yandex Navigator instead of the Baidu map on the home screen** switches that map between the factory card and the Yandex traffic widget.
+Under **Settings → Home and cards → Home navigation card**, choose **App window in the Home navigation card** on Android 11. The picker lists installed launchable apps. Choose **Use the map card** to return to the saved map choice. **Yandex Navigator instead of the Baidu map on the home screen** switches that map between the factory card and the Yandex traffic widget.
 
 The live option gives the selected Android activity its own window through the launcher's `ActivityView`. Android checks whether the activity can start on the embedded display and handles touch input. The Yandex traffic widget stays underneath when the live app is Yandex Navigator or the widget is enabled separately. It stays visible while the window starts or is in use elsewhere. The embedded app has its own DPI setting and fills the card when a task returns from a separate window. That window keeps its normal app profile. An assigned panel button for the same app releases the embedded display before opening a separate window. Changing the choice releases the embedded display.
 
