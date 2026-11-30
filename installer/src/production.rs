@@ -1,5 +1,5 @@
 use crate::{
-    adb::{ApkInfo, Result, Target},
+    adb::{ApkInfo, Result, Target, valid_abi},
     device::{PACKAGE, digest, message, new_folder},
     recovery,
 };
@@ -399,6 +399,28 @@ fn release_metadata(
     Ok((code, version))
 }
 
+fn check_abi(native_abis: &[String], primary: &str, advertised: &str) -> Result<()> {
+    let supported: Vec<_> = if advertised.is_empty() {
+        vec![primary]
+    } else {
+        advertised.split(',').map(str::trim).collect()
+    };
+    if !supported.contains(&primary) || !supported.iter().all(|abi| valid_abi(abi)) {
+        return Err("The selected head unit reported an invalid supported CPU ABI list.".into());
+    }
+    if !native_abis
+        .iter()
+        .any(|abi| supported.contains(&abi.as_str()))
+    {
+        return Err(format!(
+            "The APK's native libraries require {}. The selected head unit supports {}.",
+            native_abis.join(", "),
+            supported.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 pub struct ScratchFile {
     directory: PathBuf,
     pub path: PathBuf,
@@ -549,7 +571,7 @@ fn check_staged(
     target: &Target<'_>,
     staged: &ScratchFile,
     expected: Option<&ReleaseApk>,
-    sdk: u32,
+    identity: &Identity,
     product: Product,
     trust: &Trust,
 ) -> Result<Checked> {
@@ -561,7 +583,13 @@ fn check_staged(
             metadata.package
         ));
     }
-    let signer = target.adb.apk_signer(&staged.path, sdk, target.stop)?;
+    if !metadata.native_abis.is_empty() {
+        let supported = target.property("ro.product.cpu.abilist")?;
+        check_abi(&metadata.native_abis, &identity.abi, &supported)?;
+    }
+    let signer = target
+        .adb
+        .apk_signer(&staged.path, identity.sdk, target.stop)?;
     let build = match trust.classify(product, &signer) {
         Ok(build) => build,
         Err(_) if product.signer().is_err() => return Err(product.signer().unwrap_err()),
@@ -572,7 +600,7 @@ fn check_staged(
             ));
         }
     };
-    let (code, version) = release_metadata(&metadata, sdk, product, build)?;
+    let (code, version) = release_metadata(&metadata, identity.sdk, product, build)?;
     let sha = digest(&staged.path, target.stop)?;
     if expected.is_some_and(|release| {
         !release.sha256.eq_ignore_ascii_case(&sha)
@@ -709,7 +737,7 @@ fn install_product(
     ));
     let staged = ScratchFile::copy_from(storage, source, target)?;
     let _locked = staged.lock()?;
-    let candidate = check_staged(target, &staged, expected, identity.sdk, product, trust)?;
+    let candidate = check_staged(target, &staged, expected, &identity, product, trust)?;
     let version = &candidate.version;
     let label = match candidate.build {
         Build::Release => "verified",
@@ -780,13 +808,7 @@ pub fn check_candidate(
     let product = Product::Controls;
     let staged = ScratchFile::copy_from(storage, source, target)?;
     let locked = staged.lock()?;
-    let checked =
-        check_staged(target, &staged, expected, identity.sdk, product, trust).map_err(|error| {
-            format!(
-                "The selected {} APK does not match the verified release and certificate. {error}",
-                product.name()
-            )
-        })?;
+    let checked = check_staged(target, &staged, expected, identity, product, trust)?;
     let runtime = if expected.is_some_and(|release| release.version_code.is_some()) {
         recovery::RuntimePin::from_apk(locked)?
     } else {
@@ -1172,6 +1194,7 @@ mod tests {
             min_sdk: Some(28),
             debuggable: true,
             split: false,
+            native_abis: Vec::new(),
         };
         let (code, version) = release_metadata(&apk, 30, Product::Controls, Build::Owner).unwrap();
         assert_eq!((code, version), (30, Version::new(0, 21, 0)));
@@ -1190,6 +1213,24 @@ mod tests {
             !is_downgrade(&owner(30), &owner(30)),
             "a rebuild with the same code is an update"
         );
+    }
+
+    #[test]
+    fn native_apk_can_match_either_advertised_abi_but_not_an_unlisted_abi() {
+        let primary = "arm64-v8a";
+        let advertised = "arm64-v8a,armeabi-v7a";
+        assert!(check_abi(&[primary.into()], primary, advertised).is_ok());
+        assert!(check_abi(&["armeabi-v7a".into()], primary, advertised).is_ok());
+        assert!(check_abi(&["x86_64".into(), primary.into()], primary, advertised).is_ok());
+        let mismatch = check_abi(&["x86_64".into()], primary, advertised).unwrap_err();
+        assert!(
+            mismatch.contains("require x86_64")
+                && mismatch.contains(advertised.replace(',', ", ").as_str())
+        );
+        assert!(check_abi(&[primary.into()], primary, "").is_ok());
+        assert!(check_abi(&["armeabi-v7a".into()], primary, "").is_err());
+        assert!(check_abi(&[primary.into()], primary, "arm64-v8a,,x86_64").is_err());
+        assert!(check_abi(&["x86_64".into()], primary, "x86_64").is_err());
     }
 
     #[test]

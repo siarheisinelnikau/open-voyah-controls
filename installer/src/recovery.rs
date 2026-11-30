@@ -5,8 +5,10 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -16,7 +18,8 @@ use std::{
 const BOOT_TOOL: &str = include_str!("../../android/open-voyah-controls/tools/configure-boot.sh");
 const RUNTIME: &str = include_str!("../../android/open-voyah-controls/dist/FRIDA_RUNTIME.json");
 const MAX_BOOT: usize = 262_144;
-const MAX_SETTINGS_EXPORT: usize = 2_097_152;
+// Match LocalSettingsArchive.MAX_BYTES in Controls.
+const MAX_SETTINGS_EXPORT: usize = 3 * 1024 * 1024;
 
 const DETACH_BUTTONS: &str = r#"set -e
 [ "$(getprop ro.build.fingerprint)" = "$1" ]
@@ -244,22 +247,7 @@ pub fn remove_for_migration(
         return Err("Signer migration requires a verified single Android owner profile. Preserve other users' data through system administration.".into());
     }
     let data = read_limited(export, MAX_SETTINGS_EXPORT)?;
-    let settings: serde_json::Value = serde_json::from_slice(&data)
-        .map_err(|_| "Select a complete Controls settings export in JSON format.")?;
-    if settings["format"].as_str() != Some("org.openvoyah.controls.settings")
-        || settings["schema"].as_u64() != Some(1)
-        || settings["buttons"]["schema"].as_u64() != Some(1)
-        || !settings["buttons"]["bindings"].is_array()
-        || !settings["voice"].is_object()
-        || !settings["localization"].is_object()
-        || !matches!(settings["language"].as_str(), Some("en" | "ru"))
-        || !settings["display"]["density"].is_i64()
-        || !settings["display"]["clusterMedia"].is_boolean()
-    {
-        return Err(
-            "Select a complete Controls settings export from the selected head unit.".into(),
-        );
-    }
+    verify_settings_export(&data)?;
     let folder = new_folder(storage, "settings-migration")?;
     let preserved = folder.join("controls-settings.json");
     write_new(&preserved, &data)?;
@@ -291,6 +279,237 @@ pub fn remove_for_migration(
         "The old Controls APK and its data were removed. Install the signed release and import the settings copy from {}.",
         preserved.display()
     ))
+}
+
+fn verify_settings_export(data: &[u8]) -> Result<()> {
+    let settings: Value = serde_json::from_slice(data)
+        .map_err(|_| "Select a complete Controls settings export in JSON format.")?;
+    let display = &settings["display"];
+    // Mirror the stable export structure. The Android importer validates app-specific settings values.
+    if settings["format"].as_str() != Some("org.openvoyah.controls.settings")
+        || settings["schema"].as_u64() != Some(1)
+        || !valid_button_settings(&settings["buttons"])
+        || !valid_voice_settings(&settings["voice"])
+        || !valid_localization_settings(&settings["localization"])
+        || !matches!(settings["language"].as_str(), Some("en" | "ru" | "kk"))
+        || !matches!(display["density"].as_i64(), Some(0 | 160 | 200 | 240 | 320))
+        || display
+            .get("clusterMedia")
+            .is_some_and(|value| !value.is_boolean())
+        || !valid_optional_settings(&settings)
+    {
+        return Err(
+            "Select a complete Controls settings export from the selected head unit.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn valid_button_settings(buttons: &Value) -> bool {
+    let Some(bindings) = buttons["bindings"].as_array() else {
+        return false;
+    };
+    if buttons["schema"].as_u64() != Some(1)
+        || !buttons["enabled"].is_boolean()
+        || !matches!(buttons["holdMs"].as_u64(), Some(250..=2000))
+        || !matches!(buttons["debounceMs"].as_u64(), Some(0..=500))
+        || bindings.len() > 128
+    {
+        return false;
+    }
+    let mut ids = HashSet::new();
+    let mut device_keys = HashSet::new();
+    for binding in bindings {
+        let (Some(id), Some(device), Some(code)) = (
+            binding["id"].as_str(),
+            binding["device"].as_str(),
+            binding["keyCode"].as_u64(),
+        ) else {
+            return false;
+        };
+        if id.is_empty()
+            || !(1..=65535).contains(&code)
+            || matches!(code, 3 | 26)
+            || device.contains('\0')
+            || device.encode_utf16().count() > 256
+            || !bounded_string(&binding["label"], 120)
+            || !binding["enabled"].is_boolean()
+            || !ids.insert(id)
+            || !device_keys.insert((device, code))
+            || !valid_button_action(&binding["short"])
+            || !valid_button_action(&binding["long"])
+        {
+            return false;
+        }
+    }
+    [
+        (
+            "panelActions",
+            &[
+                "navbar01",
+                "navbar02",
+                "navbar11",
+                "navbar12",
+                "navbar13",
+                "navbar14",
+                "navbar15",
+                "mainHome",
+                "mainApps",
+                "passengerApps",
+            ][..],
+        ),
+        (
+            "steeringActions",
+            &[
+                "voiceShort",
+                "voiceLong",
+                "customShort",
+                "customLong",
+                "cameraShort",
+                "cameraLong",
+            ][..],
+        ),
+    ]
+    .into_iter()
+    .all(|(name, slots)| {
+        buttons[name].as_object().is_none_or(|actions| {
+            actions
+                .iter()
+                .all(|(slot, action)| slots.contains(&slot.as_str()) && valid_button_action(action))
+        })
+    })
+}
+
+fn valid_button_action(action: &Value) -> bool {
+    let Some(component) = action["component"].as_str() else {
+        return false;
+    };
+    if component.encode_utf16().count() > 512 || !bounded_string(&action["label"], 200) {
+        return false;
+    }
+    match action["kind"].as_str() {
+        Some("LAUNCH_APP") => component
+            .split_once('/')
+            .is_some_and(|(package, activity)| {
+                [package, activity].into_iter().all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"_.$".contains(&c))
+                })
+            }),
+        Some("RUN_ROUTINE") => {
+            let parts: Vec<_> = component.split('-').collect();
+            parts.len() == 5
+                && parts.iter().zip([8, 4, 4, 4, 12]).all(|(part, size)| {
+                    part.len() == size
+                        && part.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        }
+        Some(
+            "NONE" | "SYSTEM_SETTINGS" | "CONTROLS_SETTINGS" | "START_VOICE" | "CONTROLS_APPS",
+        ) => true,
+        _ => false,
+    }
+}
+
+fn valid_voice_settings(voice: &Value) -> bool {
+    voice["schema"].as_u64() == Some(1)
+        && voice["values"].as_object().is_some_and(|values| {
+            values.len() <= 528
+                && values.values().all(|value| bounded_string(value, 1024))
+                && values
+                    .get("language")
+                    .is_none_or(|value| matches!(value.as_str(), Some("en" | "ru" | "kk")))
+        })
+}
+
+fn valid_localization_settings(localization: &Value) -> bool {
+    let (Some(products), Some(packages)) = (
+        localization["products"].as_array(),
+        localization["packages"].as_object(),
+    ) else {
+        return false;
+    };
+    if localization["schema"].as_u64() != Some(1)
+        || !localization["enabled"].is_boolean()
+        || localization
+            .get("preset")
+            .is_some_and(|value| !matches!(value.as_str(), Some("en" | "ru" | "kk")))
+        || products.len() > 20
+        || !products.iter().all(|value| {
+            value.as_str().is_some_and(|product| {
+                (1..=80).contains(&product.len())
+                    && product
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+            })
+        })
+    {
+        return false;
+    }
+    let mut entries = 0;
+    for (package, table) in packages {
+        let Some(table) = table.as_object() else {
+            return false;
+        };
+        entries += table.len();
+        if entries > 1000
+            || !matches!(
+                package.as_str(),
+                "com.qinggan.app.launcher"
+                    | "com.qinggan.app.setting"
+                    | "com.qinggan.app.vehicle"
+                    | "com.qinggan.bluetoothphone"
+                    | "com.qinggan.app.hiboard"
+            )
+            || !table.iter().all(|(key, value)| {
+                !key.is_empty() && key.encode_utf16().count() <= 512 && bounded_string(value, 512)
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_optional_settings(settings: &Value) -> bool {
+    ["appWindows", "appPairs"]
+        .into_iter()
+        .all(|name| settings.get(name).is_none_or(Value::is_array))
+        && [
+            "passengerWorkspace",
+            "appDisplayDpi",
+            "appGrid",
+            "desktopWallpapers",
+            "desktopInfoCards",
+            "desktopLayouts",
+            "appearance",
+            "displayPreview",
+            "serviceReminder",
+            "quickActions",
+            "routines",
+            "seatMemory",
+            "headlightMonitoring",
+            "vehicleAutomation",
+            "playbackComfort",
+            "adaptiveControlsBrightness",
+            "seasonalClimate",
+            "conditionalRules",
+            "appIcons",
+            "actionPermissions",
+        ]
+        .into_iter()
+        .all(|name| settings.get(name).is_none_or(Value::is_object))
+        && settings
+            .get("updates")
+            .is_none_or(|updates| updates["checkOnStartup"].is_boolean())
+}
+
+fn bounded_string(value: &Value, max_length: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|value| value.encode_utf16().count() <= max_length)
 }
 
 #[derive(Deserialize, Serialize, Eq, PartialEq)]
@@ -734,4 +953,154 @@ printf 'OVC_RUNTIME_STAGED\n'
         "Verified injector {} staged. Open Controls and connect Frida as a separate step.",
         runtime.version
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings_export(language: &str) -> Value {
+        json!({
+            "format": "org.openvoyah.controls.settings",
+            "schema": 1,
+            "buttons": { "schema": 1, "enabled": true, "holdMs": 650, "debounceMs": 100, "bindings": [] },
+            "voice": { "schema": 1, "values": {} },
+            "localization": { "schema": 1, "enabled": false, "products": [], "packages": {} },
+            "language": language,
+            "display": { "density": 0 }
+        })
+    }
+
+    #[test]
+    fn settings_export_accepts_supported_languages_with_or_without_retired_switch() {
+        for language in ["en", "ru", "kk"] {
+            let mut settings = settings_export(language);
+            for density in [0, 160, 200, 240, 320] {
+                settings["display"] = json!({ "density": density });
+                verify_settings_export(&serde_json::to_vec(&settings).unwrap()).unwrap();
+                for enabled in [false, true] {
+                    settings["display"]["clusterMedia"] = json!(enabled);
+                    verify_settings_export(&serde_json::to_vec(&settings).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_export_rejects_incomplete_or_invalid_archives() {
+        let mut settings = settings_export("kk");
+        for value in [Value::Null, json!("false"), json!(0)] {
+            settings["display"]["clusterMedia"] = value;
+            assert!(verify_settings_export(&serde_json::to_vec(&settings).unwrap()).is_err());
+        }
+        for (field, value) in [
+            ("/format", json!("other")),
+            ("/schema", json!(2)),
+            ("/buttons", json!({"schema": 1, "bindings": []})),
+            ("/buttons/schema", json!(2)),
+            ("/buttons/bindings", json!({})),
+            ("/buttons/bindings", json!([{}])),
+            ("/buttons/holdMs", json!(249)),
+            ("/buttons/debounceMs", json!(501)),
+            ("/voice", json!({})),
+            ("/voice", Value::Null),
+            ("/voice/schema", json!(2)),
+            ("/voice/values", json!([])),
+            ("/voice/values", json!({"engine": {}})),
+            ("/voice/values", json!({"language": "fr"})),
+            ("/localization", json!({})),
+            ("/localization", json!([])),
+            ("/localization/schema", json!(2)),
+            ("/localization/enabled", json!("false")),
+            ("/localization/products", json!(["../wrong"])),
+            (
+                "/localization/packages",
+                json!({"com.qinggan.app.launcher": {"Name": false}}),
+            ),
+            ("/localization/packages", json!({"other": {}})),
+            ("/language", json!("fr")),
+            ("/display/density", json!(161)),
+            ("/display/density", json!(160.0)),
+            ("/display/density", json!("160")),
+        ] {
+            let mut invalid = settings_export("kk");
+            *invalid.pointer_mut(field).unwrap() = value;
+            assert!(
+                verify_settings_export(&serde_json::to_vec(&invalid).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+        assert!(
+            verify_settings_export(&serde_json::to_vec(&settings["buttons"]).unwrap()).is_err()
+        );
+        assert!(verify_settings_export(b"{").is_err());
+    }
+
+    #[test]
+    fn settings_export_checks_bindings_and_preserves_optional_sections() {
+        let mut settings = settings_export("kk");
+        let binding = json!({
+            "id": "fixture", "label": "Руль", "device": "wheel", "keyCode": 84, "enabled": true,
+            "short": { "kind": "LAUNCH_APP", "component": "com.example/.Main", "label": "Maps" },
+            "long": { "kind": "RUN_ROUTINE", "component": "44444444-2222-2222-2222-444444444444", "label": "Warm up" }
+        });
+        settings["buttons"]["bindings"] = json!([binding]);
+        settings["voice"]["values"] = json!({ "language": "kk", "duckMedia": "true" });
+        settings["localization"]["preset"] = json!("kk");
+        settings["localization"]["packages"] =
+            json!({"com.qinggan.app.launcher": {"Name": "Атау"}});
+        settings["updates"] = json!({"checkOnStartup": false});
+        settings["appPairs"] = json!([]);
+        settings["futureSection"] = json!({"new": true});
+        verify_settings_export(&serde_json::to_vec(&settings).unwrap()).unwrap();
+
+        for (field, value) in [
+            ("/buttons/bindings", json!([binding, binding])),
+            ("/buttons/bindings/0/keyCode", json!(26)),
+            (
+                "/buttons/bindings/0/short/component",
+                json!("package/invalid/path"),
+            ),
+            (
+                "/buttons/bindings/0/long/component",
+                json!("invalid-routine"),
+            ),
+            ("/localization/preset", json!("fr")),
+            ("/updates", json!({})),
+            ("/appPairs", json!({})),
+        ] {
+            let mut invalid = settings.clone();
+            *invalid.pointer_mut(field).unwrap() = value;
+            assert!(
+                verify_settings_export(&serde_json::to_vec(&invalid).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_export_reads_the_android_size_limit_in_bytes() {
+        let folder = new_folder(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            "settings-export-fixture",
+        )
+        .unwrap();
+        let export = folder.join("settings.json");
+        let mut data = serde_json::to_vec(&settings_export("kk")).unwrap();
+        data.resize(3 * 1024 * 1024, b' ');
+        fs::write(&export, &data).unwrap();
+        let original = read_limited(&export, MAX_SETTINGS_EXPORT).unwrap();
+        assert_eq!(original, data);
+        verify_settings_export(&original).unwrap();
+
+        data.push(b' ');
+        fs::write(&export, data).unwrap();
+        assert_eq!(
+            read_limited(&export, MAX_SETTINGS_EXPORT).unwrap_err(),
+            "A PC recovery file exceeds the expected size."
+        );
+        fs::remove_file(export).unwrap();
+        fs::remove_dir(folder).unwrap();
+    }
 }

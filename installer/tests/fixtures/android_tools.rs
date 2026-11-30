@@ -41,6 +41,11 @@ fn main() {
             if bytes == "youtube-debug" || bytes == "owner-debug" {
                 println!("application-debuggable");
             }
+            if bytes == "x86-only" {
+                println!("native-code: 'x86_64'");
+            } else if bytes == "arm-secondary" {
+                println!("native-code: 'armeabi-v7a'");
+            }
             return;
         }
     }
@@ -254,6 +259,11 @@ fn main() {
             println!("Starting: Intent");
         }
         ["-t", "7", "shell", "getprop", "ro.product.name"] => println!("f0506h"),
+        ["-t", "7", "shell", "getprop", "ro.product.cpu.abilist"] => {
+            let abis = fs::read_to_string(state.join("supported-abis"))
+                .unwrap_or_else(|_| "arm64-v8a,armeabi-v7a".into());
+            println!("{abis}");
+        }
         ["-t", "7", "shell", "getprop", "ro.build.fingerprint"] => println!("example/demo/build"),
         _ => {
             eprintln!("Unexpected mock Android command: {command:?}");

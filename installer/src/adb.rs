@@ -106,6 +106,7 @@ pub struct ApkInfo {
     pub min_sdk: Option<u32>,
     pub debuggable: bool,
     pub split: bool,
+    pub native_abis: Vec<String>,
 }
 
 impl Adb {
@@ -277,6 +278,29 @@ fn apk_info(output: &str) -> Result<ApkInfo> {
         })?;
         value.split_once('\'').map(|(value, _)| value)
     };
+    let mut abi_rows = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("native-code:"));
+    let native_abis = if let Some(row) = abi_rows.next() {
+        let malformed = || "APK native library ABI metadata is invalid.".to_owned();
+        let abis: Vec<_> = row
+            .split_ascii_whitespace()
+            .map(|value| {
+                value
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+                    .filter(|value| valid_abi(value))
+                    .map(str::to_owned)
+                    .ok_or_else(malformed)
+            })
+            .collect::<Result<_>>()?;
+        if abis.is_empty() || abi_rows.next().is_some() {
+            return Err(malformed());
+        }
+        abis
+    } else {
+        Vec::new()
+    };
     Ok(ApkInfo {
         package: field("name")
             .filter(|name| !name.is_empty())
@@ -295,7 +319,17 @@ fn apk_info(output: &str) -> Result<ApkInfo> {
             .lines()
             .any(|line| line.trim_start().starts_with("application-debuggable")),
         split: field("split").is_some_and(|value| !value.is_empty()),
+        native_abis,
     })
+}
+
+pub fn valid_abi(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 fn single_signer(output: &str) -> Result<String> {
@@ -555,6 +589,29 @@ fn process<S: AsRef<OsStr>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apk_native_abis_distinguish_java_only_apps_from_malformed_badging() {
+        let apk = "package: name='org.openvoyah.controls' versionCode='26' versionName='0.20.3'";
+        assert!(apk_info(apk).unwrap().native_abis.is_empty());
+        let multiple = format!("{apk}\r\nnative-code: 'x86_64' 'arm64-v8a' 'armeabi-v7a'\r\n");
+        assert_eq!(
+            apk_info(&multiple).unwrap().native_abis,
+            ["x86_64", "arm64-v8a", "armeabi-v7a"]
+        );
+        for malformed in [
+            "native-code:",
+            "native-code: ''",
+            "native-code: arm64-v8a",
+            "native-code: 'arm64/v8a'",
+            "native-code: 'arm64-v8a'\nnative-code: 'x86'",
+        ] {
+            assert!(
+                apk_info(&format!("{apk}\n{malformed}")).is_err(),
+                "{malformed}"
+            );
+        }
+    }
 
     #[test]
     fn offline_and_unidentified_devices_cannot_be_targets() {
