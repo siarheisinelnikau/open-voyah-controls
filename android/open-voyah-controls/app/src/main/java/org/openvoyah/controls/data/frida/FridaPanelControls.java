@@ -32,7 +32,15 @@ public final class FridaPanelControls implements PanelControls {
 
     @Override public String health() { return FridaBridge.lastHealth(context); }
     @Override public boolean configured() { return FridaBridge.wasConfigured(context); }
-    @Override public boolean hasInstrumentCardPin() { return bridge.hasInstrumentCardPin(); }
+    @Override public boolean hasInstrumentCardPin() {
+        try {
+            return bridge.hasInstrumentCardPin();
+        } catch (Exception unavailable) {
+            // Settings can still render when the privileged firmware boundary refuses this device.
+            if (unavailable instanceof ProductionRootAccess.Refused) return false;
+            throw unavailable;
+        }
+    }
     @Override public boolean activationPaused() { return FridaBridge.activationPaused(context); }
 
     @Override public void checkActivation(Consumer<Boolean> done) {
