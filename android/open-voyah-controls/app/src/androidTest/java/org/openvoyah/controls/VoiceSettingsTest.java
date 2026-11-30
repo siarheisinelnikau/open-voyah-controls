@@ -18,7 +18,7 @@ public final class VoiceSettingsTest extends AndroidTestCase {
     @Override public void setUp() { store=new VoiceSettings(getContext());before=store.exportJson(); }
     @Override public void tearDown() throws Exception { store.importJson(before); }
     public void testCatalogIsPackagedAndAllPhrasesMatch() throws Exception {
-        var catalog=VoiceSettings.catalog();assertEquals(138,catalog.all().size());
+        var catalog=VoiceSettings.catalog();assertEquals(140,catalog.all().size());
         for(var command:catalog.all()) for(String phrase:command.phrases()) assertEquals(command,catalog.match(phrase));
     }
     public void testInvalidImportLeavesStateUnchanged() throws Exception {
