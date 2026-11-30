@@ -114,14 +114,14 @@ internal class OfflineVoiceInput(
         val focusLost = CompletableDeferred<Unit>()
         stage("recognizer")
         val decoder = checkNotNull(prepared.recognizer)
-        decoder.reset()
+        decoder.reset(transcripts.earlyPhrases(grammar))
         val captured = run {
             stage("buffer_size")
             val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
             stage("recorder_init")
             val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, 6400))
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, RECORD_BUFFER_BYTES))
             val manager = context.getSystemService(AudioManager::class.java)
             var focus: AudioFocusRequest? = null
             var ducking = false
@@ -206,7 +206,7 @@ internal class OfflineVoiceInput(
             }
             samples.copyInto(replay, recorded, endIndex = count)
             recorded += count
-            val ended = decoder.accept(samples, count, recorded)
+            val ended = decoder.accept(samples, count, replay, recorded)
             if (ended != null) {
                 if (focusLost.isCompleted) break
                 return ended
@@ -222,6 +222,8 @@ internal class OfflineVoiceInput(
 
     private companion object {
         const val SAMPLE_RATE = SpeechModels.SAMPLE_RATE
+        // Retain audio arriving during a short, synchronous Zipformer probe.
+        const val RECORD_BUFFER_BYTES = SAMPLE_RATE * Short.SIZE_BYTES
     }
 }
 
@@ -250,14 +252,14 @@ internal fun heardText(json: String): String? {
 
 internal const val MAX_HEARD_CHARACTERS = 120
 
-internal fun decodeEndpoint(json: String): SpeechEvent {
+internal fun decodeEndpoint(json: String, minConfidence: Double = 0.65): SpeechEvent {
     val result = JSONObject(json)
     val text = result.optString("text")
     if (VoiceCatalog.isBlank(text)) return noSpeech()
     val words = result.optJSONArray("result")
     val confident = words != null && words.length() > 0 && (0 until words.length()).all { index ->
         val score = words.optJSONObject(index)?.optDouble("conf") ?: Double.NaN
-        score.isFinite() && score >= 0.65
+        score.isFinite() && score >= minConfidence
     }
     if ("[unk]" in text || !confident) return unrecognized()
     return SpeechEvent.Recognized(text)

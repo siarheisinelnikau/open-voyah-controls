@@ -149,6 +149,8 @@ class OfflineVoiceInputTest : AndroidTestCase() {
         assertTrue(endpoint("massage", "0.41") is SpeechEvent.Failed)
         assertTrue(endpoint("[unk] massage", "0.99") is SpeechEvent.Failed)
         assertTrue(decodeEndpoint("""{"text":"massage"}""") is SpeechEvent.Failed)
+        assertTrue(decodeEndpoint("""{"text":"massage","result":[{"word":"massage","conf":0.84}]}""",
+            minConfidence = 0.85) is SpeechEvent.Failed)
     }
 
     fun testTranscriptForDisplayDropsUnknownWordsAndSilence() {

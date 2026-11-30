@@ -14,8 +14,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
+import org.openvoyah.controls.core.VoiceCatalog
 import org.openvoyah.controls.core.voice.TranscriptMatcher
 import org.openvoyah.controls.data.voice.BpeVocab
+import org.openvoyah.controls.diagnostics.ControlsLog
 import org.openvoyah.controls.domain.voice.SpeechEvent
 import org.openvoyah.controls.domain.voice.VoiceOutcome
 import org.openvoyah.controls.domain.voice.VoiceTranscriptPolicy
@@ -36,15 +38,15 @@ internal sealed interface LoadedSpeechModel
 internal class VoskSpeechModel(val model: Model) : LoadedSpeechModel
 
 /**
- * The engine-specific half of a capture. The microphone loop is shared; a decoder decides when the phrase ended and
- * turns the captured audio into the final event after the microphone is released.
+ * The engine-specific half of a capture. The microphone loop owns the recorder and releases it before delivering
+ * the result. The decoder can probe an early ending while the captured audio is still available for replay.
  */
 internal interface SpeechDecoder : AutoCloseable {
     /** Clean state for a new capture. */
-    fun reset()
+    fun reset(earlyPhrases: Set<String> = emptySet())
 
-    /** Samples [count] were appended to the replay buffer, which now holds [recorded] samples. */
-    fun accept(samples: ShortArray, count: Int, recorded: Int): Captured?
+    /** Samples [count] were appended to [replay], which now holds [recorded] samples. */
+    fun accept(samples: ShortArray, count: Int, replay: ShortArray, recorded: Int): Captured?
 
     /** The listening window ended before the phrase did. */
     fun cutOff(recorded: Int): Captured
@@ -58,27 +60,62 @@ internal interface SpeechDecoder : AutoCloseable {
 
 /** Vosk with the command grammar; a phrase that is not a confident command is replayed once without the grammar. */
 internal class VoskDecoder(private val model: Model, private val recognizer: Recognizer) : SpeechDecoder {
-    override fun reset() {
+    private var earlyPhrases = emptySet<String>()
+    private var lastCandidate: String? = null
+    private var nextProbe = 0
+    private var shortPause = false
+
+    override fun reset(earlyPhrases: Set<String>) {
+        this.earlyPhrases = earlyPhrases
+        lastCandidate = null
+        nextProbe = 0
+        shortPause = false
         recognizer.reset()
         recognizer.setWords(true)
-        recognizer.setEndpointerDelays(2.5f, 0.6f, 20f)
+        setPause(STANDARD_PAUSE)
     }
 
-    override fun accept(samples: ShortArray, count: Int, recorded: Int): Captured? {
-        if (!recognizer.acceptWaveForm(samples, count)) return null
-        val endpoint = recognizer.result
-        val event = decodeEndpoint(endpoint)
-        val unclear = event is SpeechEvent.Failed && JSONObject(endpoint).optString("text").isNotBlank()
+    override fun accept(samples: ShortArray, count: Int, replay: ShortArray, recorded: Int): Captured? {
+        val ended = recognizer.acceptWaveForm(samples, count)
+        if (ended && !shortPause) return captureEndpoint(recorded)
+        if (earlyPhrases.isEmpty() || (!ended && recorded < nextProbe)) return null
+
+        nextProbe = recorded + PARTIAL_INTERVAL
+        val phrase = VoiceCatalog.normalize(partialText()).takeIf { it in earlyPhrases }
+        val stable = phrase != null && phrase == lastCandidate
+        lastCandidate = phrase
+        if (ended && stable) {
+            val final = decodeEndpoint(recognizer.result, minConfidence = EARLY_CONFIDENCE) as? SpeechEvent.Recognized
+            if (final != null && VoiceCatalog.normalize(final.text) == phrase) {
+                return Captured(final, completed = true)
+            }
+            // Reading result finalized the native stream. Replay once with the standard endpoint if it disagreed.
+            reset()
+            return if (recognizer.acceptWaveForm(replay, recorded)) captureEndpoint(recorded) else null
+        }
+        if (shortPause != stable) {
+            shortPause = stable
+            setPause(if (stable) EARLY_PAUSE else STANDARD_PAUSE)
+        }
+        return null
+    }
+
+    private fun captureEndpoint(recorded: Int): Captured {
+        val result = recognizer.result
+        val event = decodeEndpoint(result)
+        val unclear = event is SpeechEvent.Failed && JSONObject(result).optString("text").isNotBlank()
         return Captured(event, if (unclear) recorded else 0, completed = true)
     }
 
-    override fun speaking(): Boolean = JSONObject(recognizer.partialResult).optString("partial").isNotBlank()
+    private fun partialText(): String = JSONObject(recognizer.partialResult).optString("partial")
+    private fun setPause(seconds: Float) = recognizer.setEndpointerDelays(2.5f, seconds, 20f)
 
     override fun cutOff(recorded: Int): Captured {
-        val partial = JSONObject(recognizer.partialResult).optString("partial")
         // An unfinished phrase never reaches an action; its transcript only explains the result.
-        return if (partial.isBlank()) Captured(noSpeech()) else Captured(unrecognized(), recorded)
+        return if (partialText().isBlank()) Captured(noSpeech()) else Captured(unrecognized(), recorded)
     }
+
+    override fun speaking(): Boolean = partialText().isNotBlank()
 
     override fun finish(captured: Captured, replay: ShortArray, natural: Boolean, transcripts: VoiceTranscriptPolicy): SpeechEvent {
         if (captured.replaySamples <= 0) return captured.event
@@ -99,12 +136,23 @@ internal class VoskDecoder(private val model: Model, private val recognizer: Rec
         }
 
     override fun close() = recognizer.close()
+
+    private companion object {
+        const val STANDARD_PAUSE = 0.6f
+        const val EARLY_PAUSE = 0.32f
+        const val EARLY_CONFIDENCE = 0.85
+        const val PARTIAL_INTERVAL = SpeechModels.SAMPLE_RATE / 10
+    }
 }
 
 /** The offline Russian Zipformer with its Silero voice activity detector. */
-internal class ZipformerSpeechModel private constructor(val recognizer: OfflineRecognizer, val vad: Vad) :
-    LoadedSpeechModel, AutoCloseable {
+internal class ZipformerSpeechModel private constructor(
+    val recognizer: OfflineRecognizer,
+    val vad: Vad,
+    val earlyVad: Vad?,
+) : LoadedSpeechModel, AutoCloseable {
     override fun close() {
+        earlyVad?.release()
         recognizer.release()
         vad.release()
     }
@@ -124,6 +172,7 @@ internal class ZipformerSpeechModel private constructor(val recognizer: OfflineR
                 partial.writeText(BpeVocab.fromModel(file("bpe.model").readBytes()))
                 if (!partial.renameTo(vocab)) throw IOException("Cannot write bpe.vocab")
             }
+            val vadModel = file("silero_vad.onnx").path
             val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = SpeechModels.SAMPLE_RATE, featureDim = 80),
                 modelConfig = OfflineModelConfig(
@@ -142,51 +191,87 @@ internal class ZipformerSpeechModel private constructor(val recognizer: OfflineR
                 maxActivePaths = 4,
                 hotwordsScore = 1.5f,
             ))
-            val vad = try {
-                Vad(config = VadModelConfig(
+            fun detector(minSilence: Float) = Vad(
+                config = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
-                        model = file("silero_vad.onnx").path,
+                        model = vadModel,
                         threshold = 0.5f,
-                        minSilenceDuration = 0.5f,
+                        minSilenceDuration = minSilence,
                         minSpeechDuration = 0.2f,
                         windowSize = WINDOW,
                         maxSpeechDuration = 20f,
                     ),
                     sampleRate = SpeechModels.SAMPLE_RATE,
                     numThreads = 1,
-                ))
+                ),
+            )
+            val vad = try {
+                detector(0.5f)
             } catch (failure: Throwable) {
                 recognizer.release()
                 throw failure
             }
-            return ZipformerSpeechModel(recognizer, vad)
+            val earlyVad = try {
+                detector(0.32f)
+            } catch (failure: Exception) {
+                ControlsLog.warn("voice_early_endpoint", failure, "engine", "zipformer")
+                null
+            }
+            return ZipformerSpeechModel(recognizer, vad, earlyVad)
         }
     }
 }
 
 /**
- * Silero ends the phrase after half a second of silence. Zipformer decodes it with the command phrases as hotwords
- * and the transcript policy decides whether it can be matched, interpreted online, or displayed.
+ * Probe one shorter Silero endpoint for an exact command. If that fails, the standard detector gets the whole
+ * capture, including any prefix and pause. It decides when to hand the phrase to the normal transcript policy.
  */
 internal class ZipformerDecoder(private val model: ZipformerSpeechModel, grammar: String) : SpeechDecoder {
+    private data class Probe(val start: Int, val end: Int, val text: String)
+
     private val phrases = JSONArray(grammar).let { array ->
         (0 until array.length()).map(array::getString).filter { it != "[unk]" }
     }
     private val hotwords = phrases.joinToString("\n")
     private val matcher = TranscriptMatcher(phrases)
     private val window = FloatArray(ZipformerSpeechModel.WINDOW)
+    private var earlyPhrases = emptySet<String>()
+    private var vad = model.vad
     private var filled = 0
+    private var probe: Probe? = null
 
-    override fun reset() {
-        model.vad.reset()
+    override fun reset(earlyPhrases: Set<String>) {
+        this.earlyPhrases = earlyPhrases
+        probe = null
+        startDetector(model.earlyVad?.takeIf { earlyPhrases.isNotEmpty() } ?: model.vad)
+    }
+
+    private fun startDetector(detector: Vad) {
+        vad = detector
+        vad.reset()
         filled = 0
     }
 
-    override fun accept(samples: ShortArray, count: Int, recorded: Int): Captured? {
+    override fun accept(samples: ShortArray, count: Int, replay: ShortArray, recorded: Int): Captured? {
+        val capture = feed(samples, count, recorded) ?: return null
+        if (vad === model.vad) return capture
+        if (recorded - capture.replayStart <= MAX_PROBE_SAMPLES) {
+            // Include all the samples already read. The rest of this read may contain a continuation.
+            val text = decode(capture.copy(replaySamples = recorded), replay)
+            if (VoiceCatalog.normalize(text) in earlyPhrases) {
+                return Captured(SpeechEvent.Recognized(text), completed = true)
+            }
+            probe = Probe(capture.replayStart, recorded, text)
+        }
+        startDetector(model.vad)
+        return feed(replay, recorded, recorded)
+    }
+
+    private fun feed(samples: ShortArray, count: Int, recorded: Int): Captured? {
         for (index in 0 until count) {
             window[filled++] = samples[index] / 32768f
             if (filled == window.size) {
-                model.vad.acceptWaveform(window.copyOf())
+                vad.acceptWaveform(window)
                 filled = 0
                 segment(recorded, completed = true)?.let { return it }
             }
@@ -194,17 +279,17 @@ internal class ZipformerDecoder(private val model: ZipformerSpeechModel, grammar
         return null
     }
 
-    override fun speaking(): Boolean = model.vad.isSpeechDetected()
+    override fun speaking(): Boolean = vad.isSpeechDetected()
 
     override fun cutOff(recorded: Int): Captured {
-        model.vad.flush()
+        vad.flush()
         return segment(recorded, completed = false) ?: Captured(noSpeech())
     }
 
     private fun segment(recorded: Int, completed: Boolean): Captured? {
-        if (model.vad.empty()) return null
-        val segment = model.vad.front()
-        model.vad.pop()
+        if (vad.empty()) return null
+        val segment = vad.front()
+        vad.pop()
         val start = segment.start.toInt()
         val end = (start + segment.samples.size + PAD).coerceAtMost(recorded)
         return Captured(unrecognized(), end, completed, (start - PAD).coerceAtLeast(0))
@@ -212,17 +297,25 @@ internal class ZipformerDecoder(private val model: ZipformerSpeechModel, grammar
 
     override fun finish(captured: Captured, replay: ShortArray, natural: Boolean, transcripts: VoiceTranscriptPolicy): SpeechEvent {
         if (captured.replaySamples <= captured.replayStart) return captured.event
+        // The standard VAD can finish the same speech after a longer silence. Decode again only when
+        // it includes speech outside the samples that the probe already heard.
+        val text = probe?.takeIf {
+            captured.completed && captured.replayStart == it.start && captured.replaySamples <= it.end
+        }?.text ?: decode(captured, replay)
+        if (text.isBlank()) return noSpeech()
+        return transcripts.resolve(text, text.take(MAX_HEARD_CHARACTERS).trim(), captured.completed, natural, matcher)
+    }
+
+    private fun decode(captured: Captured, replay: ShortArray): String {
         val audio = FloatArray(captured.replaySamples - captured.replayStart) { replay[captured.replayStart + it] / 32768f }
         val stream = model.recognizer.createStream(hotwords)
-        val text = try {
+        return try {
             stream.acceptWaveform(audio, SpeechModels.SAMPLE_RATE)
             model.recognizer.decode(stream)
             model.recognizer.getResult(stream).text.trim().lowercase()
         } finally {
             stream.release()
         }
-        if (text.isBlank()) return noSpeech()
-        return transcripts.resolve(text, text.take(MAX_HEARD_CHARACTERS).trim(), captured.completed, natural, matcher)
     }
 
     override fun close() = Unit
@@ -230,6 +323,7 @@ internal class ZipformerDecoder(private val model: ZipformerSpeechModel, grammar
     private companion object {
         /** 0.2 s of audio around the detected speech, as in the engine comparison. */
         const val PAD = SpeechModels.SAMPLE_RATE / 5
+        const val MAX_PROBE_SAMPLES = 3 * SpeechModels.SAMPLE_RATE
     }
 }
 

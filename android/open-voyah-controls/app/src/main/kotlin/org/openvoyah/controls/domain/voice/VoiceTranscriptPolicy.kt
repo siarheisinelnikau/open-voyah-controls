@@ -13,6 +13,24 @@ internal class VoiceTranscriptPolicy(
         VoiceSequence(language) { phrase -> available.match(phrase) != null || phrase in customPhrases }
     }
 
+    /** Exact single commands that cannot start a longer phrase in the active grammar. */
+    fun earlyPhrases(grammar: Set<String>): Set<String> {
+        if (catalog == null && customPhrases.isEmpty()) return emptySet()
+        val phrases = grammar.mapTo(HashSet(), VoiceCatalog::normalize)
+        val prefixes = buildSet {
+            for (phrase in phrases) {
+                var next = phrase.indexOf(' ')
+                while (next >= 0) {
+                    add(phrase.substring(0, next))
+                    next = phrase.indexOf(' ', next + 1)
+                }
+            }
+        }
+        return phrases.filterTo(HashSet()) {
+            it.isNotEmpty() && it !in prefixes && (catalog?.match(it) != null || it in customPhrases)
+        }
+    }
+
     fun resolve(
         text: String?,
         heard: String,
