@@ -118,8 +118,7 @@ internal class NativeVehicleTelemetryMonitor(context: Context) : VehicleTelemetr
             val session = synchronized(this) {
                 if (closed) return
                 started = true
-                diagnostic.value = NativeVehicleDiagnosticState(readerState = diagnostic.value.readerState,
-                    connected = true, sessionId = telemetry.sessionId)
+                diagnostic.value = NativeVehicleDiagnosticState(connected = true, sessionId = telemetry.sessionId)
                 publish(telemetry)
                 telemetry.sessionId
             }

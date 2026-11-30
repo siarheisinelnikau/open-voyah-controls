@@ -115,11 +115,11 @@ class MediaDuckMachine(private val store: DuckStore) {
         return target
     }
 
-    fun stop(trigger: DuckTrigger, current: Int): Int? {
+    fun stop(trigger: DuckTrigger, current: Int?): Int? {
         if (!active.remove(trigger) || active.isNotEmpty()) return null
         userOwned = false
         val existing = record ?: return null
-        if (!owns(current)) return null
+        if (current != null && !owns(current)) return null
         restoring = true
         if (existing.saved == current) {
             clear()
@@ -153,9 +153,9 @@ class MediaDuckMachine(private val store: DuckStore) {
      * relative command ("louder", "quieter", "mute") applies to the owner's own level: the returned level is set
      * first, without a fade, and the command then steps from it.
      */
-    fun command(relative: Boolean, current: Int): Int? {
+    fun command(relative: Boolean, current: Int?): Int? {
         val existing = record ?: return null
-        val ours = current == lastSet
+        val ours = current != null && current == lastSet
         giveUp()
         return existing.saved.takeIf { relative && ours && it != current }
     }

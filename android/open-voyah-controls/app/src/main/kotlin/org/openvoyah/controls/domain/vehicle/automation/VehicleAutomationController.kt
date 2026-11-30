@@ -3,6 +3,7 @@ package org.openvoyah.controls.domain.vehicle.automation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +78,8 @@ internal class VehicleAutomationController(
     private var monitoring: Job? = null
     private var restoreWork: Job? = null
     private var restoreOwner: Any? = null
+    private var restoreFeedback: RestoreFeedback? = null
+    private var restoreFeedbackExpiry: Job? = null
     private var generation = 0L
     val state = mutable.asStateFlow()
 
@@ -101,6 +104,7 @@ internal class VehicleAutomationController(
                 val capabilities = try { port.capabilities(car.identity) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { VehicleAutomationCapabilities() }
+                val resolvedRestore = observeRestoreFeedback(car, now)
                 mutable.update { before ->
                     val prompt = before.prompt?.takeIf { prompt ->
                         settings == prompt.settings && car.sessionId == prompt.sessionId &&
@@ -109,13 +113,7 @@ internal class VehicleAutomationController(
                             memory?.restore == prompt.record && car.drivingMode == prompt.actualMode &&
                             car.allowsDrivingModeRestore(now)
                     }
-                    // A sent restore is confirmed only by the actual mode the VCU reports afterwards.
-                    val message = before.memoryMessage?.let { sent ->
-                        if (sent.notice == DrivingModeMemoryNotice.RESTORE_SENT && memory?.actual == sent.mode)
-                            DrivingModeMemoryMessage(DrivingModeMemoryNotice.RESTORED, sent.mode) else sent
-                    }
-                    val confirmedNow = message?.notice == DrivingModeMemoryNotice.RESTORED &&
-                        before.memoryMessage?.notice == DrivingModeMemoryNotice.RESTORE_SENT
+                    val restore = resolvedRestore?.takeIf { before.memoryMessage?.notice == DrivingModeMemoryNotice.RESTORE_SENT }
                     before.copy(settings = settings, settingsFailed = configuration.isFailure,
                         historyFailed = remembered.isFailure, telemetry = car, lighting = lamps,
                         rememberedMode = remembered.getOrNull(), actualMode = memory?.actual,
@@ -123,7 +121,8 @@ internal class VehicleAutomationController(
                             car.drivingMode?.isCurrentIn(car, now) == true,
                         restoreCandidate = memory?.restore, capabilities = capabilities, prompt = prompt,
                         restoreNeedsPark = !car.allowsDrivingModeRestore(now),
-                        memoryMessage = message, outcome = if (confirmedNow) null else before.outcome)
+                        memoryMessage = if (restore != null) restore.message else before.memoryMessage,
+                        outcome = if (restore != null) restore.outcome else before.outcome)
                 }
                 memory?.save?.takeIf { active == generation }?.let { record ->
                     try { history.save(record) }
@@ -161,6 +160,7 @@ internal class VehicleAutomationController(
         restoreOwner = null
         restoreWork?.cancel()
         restoreWork = null
+        clearRestoreFeedback()
         headlights.reset()
         driving.reset()
         mutable.update { it.copy(telemetry = null, actualMode = null, canRememberCurrent = false,
@@ -181,6 +181,7 @@ internal class VehicleAutomationController(
         if (before.saving || before.working) return
         val next = settings.edit()
         if (next == settings) return
+        clearRestoreFeedback()
         mutable.value = before.copy(saving = true, saveFailed = false, prompt = null, outcome = null, memoryMessage = null)
         tasks.launch {
             try {
@@ -210,6 +211,7 @@ internal class VehicleAutomationController(
             mutable.update { it.copy(outcome = VehicleAutomationOutcome.BLOCKED, memoryMessage = null) }
             return
         }
+        clearRestoreFeedback()
         mutable.value = before.copy(prompt = DrivingModeRestorePrompt(target, car.sessionId, settings, actual,
             car.sessionStartedAtElapsedNanos), outcome = null, memoryMessage = null)
     }
@@ -222,7 +224,12 @@ internal class VehicleAutomationController(
         val work = restoreWork
         restoreWork = null
         work?.cancel()
-        mutable.update { it.copy(prompt = null, working = if (work != null) false else it.working) }
+        val pending = restoreFeedback
+        clearRestoreFeedback()
+        mutable.update {
+            val stopped = it.copy(prompt = null, working = if (work != null) false else it.working)
+            if (pending == null) stopped else stopped.finishWaiting(pending.result(RestoreFeedbackStatus.LOST))
+        }
     }
 
     fun confirmRestore(prompt: DrivingModeRestorePrompt) {
@@ -254,19 +261,27 @@ internal class VehicleAutomationController(
                     return@launch
                 }
                 log("event=driving_mode_restore mode=${prompt.record.mode.key} outcome=dispatching")
+                val feedback = RestoreFeedback(prompt.record.mode, latest, nowNanos())
+                restoreFeedback = feedback
                 val outcome = attempt { port.restoreDrivingMode(prompt.record, latest) }
                 log("event=driving_mode_restore mode=${prompt.record.mode.key} outcome=${outcome.name.lowercase()}")
                 // Native receipts do not replace actual-mode history. Only feedback can save it.
-                val notice = when (outcome) {
-                    VehicleAutomationOutcome.REQUESTED -> DrivingModeMemoryNotice.RESTORE_SENT
-                    VehicleAutomationOutcome.CONFIRMED -> DrivingModeMemoryNotice.RESTORED
-                    else -> DrivingModeMemoryNotice.RESTORE_FAILED
-                }
-                if (restoreOwner === owner) mutable.update {
-                    // The VCU feedback can arrive before this receipt; then the restore is already confirmed.
-                    val arrived = notice == DrivingModeMemoryNotice.RESTORE_SENT && it.actualMode == prompt.record.mode
-                    it.copy(outcome = if (arrived) null else outcome, memoryMessage = DrivingModeMemoryMessage(
-                        if (arrived) DrivingModeMemoryNotice.RESTORED else notice, prompt.record.mode))
+                if (restoreOwner === owner) {
+                    if (outcome == VehicleAutomationOutcome.REQUESTED) {
+                        val status = if (restoreFeedback === feedback) feedback.check(mutable.value.telemetry, nowNanos())
+                            else RestoreFeedbackStatus.LOST
+                        val result = feedback.result(status)
+                        mutable.update { it.copy(outcome = result.outcome, memoryMessage = result.message) }
+                        if (status == RestoreFeedbackStatus.WAITING) expireRestoreFeedback(feedback)
+                        else clearRestoreFeedback()
+                    } else {
+                        clearRestoreFeedback()
+                        val notice = if (outcome == VehicleAutomationOutcome.CONFIRMED) DrivingModeMemoryNotice.RESTORED
+                            else DrivingModeMemoryNotice.RESTORE_FAILED
+                        mutable.update {
+                            it.copy(outcome = outcome, memoryMessage = DrivingModeMemoryMessage(notice, prompt.record.mode))
+                        }
+                    }
                 }
             } finally {
                 if (restoreOwner === owner) {
@@ -278,6 +293,39 @@ internal class VehicleAutomationController(
         }
     }
 
+    private fun observeRestoreFeedback(car: VehicleTelemetry, now: Long): RestoreFeedbackResult? {
+        val feedback = restoreFeedback ?: return null
+        val status = feedback.check(car, now)
+        val waitingForFeedback = mutable.value.memoryMessage?.notice == DrivingModeMemoryNotice.RESTORE_SENT
+        if (status == RestoreFeedbackStatus.LOST || waitingForFeedback && status == RestoreFeedbackStatus.CONFIRMED) {
+            clearRestoreFeedback()
+        }
+        // Feedback may arrive while the port is still returning a receipt.
+        return if (waitingForFeedback && status != RestoreFeedbackStatus.WAITING) feedback.result(status) else null
+    }
+
+    private fun expireRestoreFeedback(feedback: RestoreFeedback) {
+        restoreFeedbackExpiry = tasks.launch {
+            delay(feedback.remainingMillis(nowNanos()))
+            if (restoreFeedback === feedback) {
+                restoreFeedback = null
+                restoreFeedbackExpiry = null
+                mutable.update { it.finishWaiting(feedback.result(RestoreFeedbackStatus.LOST)) }
+            }
+        }
+    }
+
+    private fun clearRestoreFeedback() {
+        restoreFeedback = null
+        restoreFeedbackExpiry?.cancel()
+        restoreFeedbackExpiry = null
+    }
+
+    private fun VehicleAutomationState.finishWaiting(result: RestoreFeedbackResult): VehicleAutomationState =
+        if (memoryMessage?.notice == DrivingModeMemoryNotice.RESTORE_SENT) {
+            copy(memoryMessage = result.message, outcome = result.outcome)
+        } else this
+
     fun rememberCurrent() {
         val before = mutable.value
         if (before.settings == null) return
@@ -287,6 +335,7 @@ internal class VehicleAutomationController(
             mutable.update { it.copy(canRememberCurrent = false, outcome = VehicleAutomationOutcome.BLOCKED, memoryMessage = null) }
             return
         }
+        clearRestoreFeedback()
         mutable.value = before.copy(saving = true, saveFailed = false, prompt = null, outcome = null, memoryMessage = null)
         tasks.launch {
             try {
@@ -310,6 +359,42 @@ internal class VehicleAutomationController(
     }
 
     private fun log(event: String) { runCatching { logEvent("$event elapsed_nanos=${nowNanos()}") } }
+
+    private enum class RestoreFeedbackStatus { WAITING, CONFIRMED, LOST }
+
+    private data class RestoreFeedbackResult(val message: DrivingModeMemoryMessage?, val outcome: VehicleAutomationOutcome?)
+
+    private class RestoreFeedback(private val mode: DrivingMode, car: VehicleTelemetry, private val sentAt: Long) {
+        private val session = VehicleTelemetrySession(car)
+        private val baseline = checkNotNull(car.drivingMode)
+
+        fun check(car: VehicleTelemetry?, now: Long): RestoreFeedbackStatus {
+            if (car == null || !session.matches(car) || now - sentAt !in 0 until TIMEOUT_NANOS) {
+                return RestoreFeedbackStatus.LOST
+            }
+            val actual = car.drivingMode?.takeIf { it.sourceId == baseline.sourceId && it.isCurrentIn(car, now) }
+                ?: return RestoreFeedbackStatus.LOST
+            return if (actual.value == mode && actual.observedAtElapsedNanos >= sentAt &&
+                actual.observedAtElapsedNanos > baseline.observedAtElapsedNanos) RestoreFeedbackStatus.CONFIRMED
+            else RestoreFeedbackStatus.WAITING
+        }
+
+        fun remainingMillis(now: Long): Long =
+            ((TIMEOUT_NANOS - (now - sentAt)).coerceAtLeast(1) + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI
+
+        fun result(status: RestoreFeedbackStatus): RestoreFeedbackResult = when (status) {
+            RestoreFeedbackStatus.WAITING -> RestoreFeedbackResult(
+                DrivingModeMemoryMessage(DrivingModeMemoryNotice.RESTORE_SENT, mode), VehicleAutomationOutcome.REQUESTED)
+            RestoreFeedbackStatus.CONFIRMED -> RestoreFeedbackResult(
+                DrivingModeMemoryMessage(DrivingModeMemoryNotice.RESTORED, mode), null)
+            RestoreFeedbackStatus.LOST -> RestoreFeedbackResult(null, VehicleAutomationOutcome.UNCONFIRMED)
+        }
+
+        private companion object {
+            const val NANOS_PER_MILLI = 1_000_000L
+            const val TIMEOUT_NANOS = 15_000L * NANOS_PER_MILLI
+        }
+    }
 
     private data class Observation(
         val settings: Result<VehicleAutomationSettings>, val remembered: Result<DrivingModeRecord?>,
