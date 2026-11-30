@@ -14,7 +14,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import org.openvoyah.controls.appWindowConfiguration
 
 /**
- * Settings → Windows and screens → App windows: the default app scale of each display and the window swipe between
+ * Settings → Windows and displays → App windows: the default app scale of each display and the window swipe between
  * screens. Both belong to the window service, so a head unit without it shows neither row.
  */
 @Composable

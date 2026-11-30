@@ -1,5 +1,5 @@
 <resources>
-    <string name="window_strip_title">Let Android reserve the panel strip (experimental)</string>
+    <string name="window_strip_title">Reserve space for the factory nav bar (experimental)</string>
     <string name="window_strip_enable_title">Let Android reserve the panel strip?</string>
     <string name="window_strip_enable_message">Experimental, and not yet verified on a head unit.\n\nAndroid itself will lay out every window of the central display beside the left panel, instead of Controls moving each app there. Running apps restart once. Factory screens that already leave room for the panel may show a doubled gap.\n\nIf the system process restarts while this is on, Controls turns it off by itself. You can turn it off here at any time.</string>
     <string name="window_strip_disable_title">Stop reserving the panel strip?</string>

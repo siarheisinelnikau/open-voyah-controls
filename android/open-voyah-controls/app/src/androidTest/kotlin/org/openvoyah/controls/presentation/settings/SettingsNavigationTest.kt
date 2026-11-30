@@ -1,6 +1,7 @@
 package org.openvoyah.controls.presentation.settings
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import java.io.File
 import java.util.Locale
 import org.openvoyah.controls.BuildConfig
 import org.openvoyah.controls.MainActivity
@@ -32,16 +34,17 @@ import org.openvoyah.controls.presentation.theme.CockpitChoice
 import org.openvoyah.controls.presentation.theme.CockpitIcon
 import org.openvoyah.controls.presentation.theme.CockpitSection
 import org.openvoyah.controls.presentation.theme.ControlsTheme
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 /**
- * Real Compose rendering of the Settings page and a section page on the 1920 × 720 emulator at 240 dpi, where the
- * window is wide enough for the column of parts. Nothing is stored except what the real host stores on navigation.
+ * Real Compose rendering on an isolated emulator. The catalog walkthrough also runs in a compact viewport.
  */
 class SettingsNavigationTest : InstrumentationTestCase() {
     private val app get() = instrumentation.targetContext
     private var activity: MainActivity? = null
     private var savedLanguage: String? = null
     private var savedRecent: Map<String, *>? = null
+    private var savedStartupCheck: Boolean? = null
 
     override fun setUp() {
         super.setUp()
@@ -52,6 +55,9 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         val recent = app.getSharedPreferences(RecentSettings.STORE, 0)
         savedRecent = recent.all
         check(recent.edit().clear().commit())
+        val updates = app.getSharedPreferences("updates", 0)
+        savedStartupCheck = updates.all["check_on_startup"] as? Boolean
+        check(updates.edit().putBoolean("check_on_startup", false).commit())
     }
 
     override fun tearDown() {
@@ -61,6 +67,9 @@ class SettingsNavigationTest : InstrumentationTestCase() {
             }.commit())
             check(app.getSharedPreferences("ui", 0).edit().apply {
                 savedLanguage?.let { putString("language", it) } ?: remove("language")
+            }.commit())
+            check(app.getSharedPreferences("updates", 0).edit().apply {
+                savedStartupCheck?.let { putBoolean("check_on_startup", it) } ?: remove("check_on_startup")
             }.commit())
             activity?.let { current -> instrumentation.runOnMainSync { current.finish() } }
             instrumentation.waitForIdleSync()
@@ -128,14 +137,18 @@ class SettingsNavigationTest : InstrumentationTestCase() {
     private fun scrollUntil(value: String) {
         repeat(12) {
             if (text(value) != null) return
-            // A short drag, so what was on screen above the target stays in view.
+            val viewport = nodes().firstOrNull { it.isScrollable }?.let(::bounds) ?: return@repeat
+            val x = viewport.exactCenterX()
+            val y = viewport.top + viewport.height() * .8f
+            val distance = viewport.height() * .4f
+            // A short drag, so it cannot skip a complete row.
             val start = SystemClock.uptimeMillis()
-            instrumentation.sendPointerSync(MotionEvent.obtain(start, start, MotionEvent.ACTION_DOWN, 960f, 520f, 0))
+            instrumentation.sendPointerSync(MotionEvent.obtain(start, start, MotionEvent.ACTION_DOWN, x, y, 0))
             for (step in 1..10) {
-                instrumentation.sendPointerSync(MotionEvent.obtain(start, start + step * 16L, MotionEvent.ACTION_MOVE, 960f,
-                    520f - step * 16f, 0))
+                instrumentation.sendPointerSync(MotionEvent.obtain(start, start + step * 16L, MotionEvent.ACTION_MOVE, x,
+                    y - step * distance / 10, 0))
             }
-            instrumentation.sendPointerSync(MotionEvent.obtain(start, start + 400, MotionEvent.ACTION_UP, 960f, 360f, 0))
+            instrumentation.sendPointerSync(MotionEvent.obtain(start, start + 400, MotionEvent.ACTION_UP, x, y - distance, 0))
             instrumentation.waitForIdleSync()
             SystemClock.sleep(250)
         }
@@ -160,37 +173,8 @@ class SettingsNavigationTest : InstrumentationTestCase() {
             }
         }
         await("the sections") { text(UiText.get(R.string.settings_section_home)) != null }
-        // The last row may sit below the fold of the 720 px display; scroll the page while collecting the titles.
-        val seen = mutableSetOf<String>()
-        repeat(10) {
-            nodes().mapNotNullTo(seen) { it.text?.toString() }
-            nodes().firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            instrumentation.waitForIdleSync()
-            SystemClock.sleep(300)
-        }
-        nodes().mapNotNullTo(seen) { it.text?.toString() }
-        // A page scroll can step over a row in the middle, so the first and last sections stand for the list; the
-        // unit test SettingsStructureTest checks that all ten exist.
-        listOf(SettingsSection.HOME_SCREEN, SettingsSection.SYSTEM).forEach { section ->
-            assertTrue("${section.name} is listed in $seen", UiText.get(section.title) in seen)
-        }
-        repeat(6) {
-            nodes().firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-            instrumentation.waitForIdleSync()
-        }
-
-        await("the search field back on screen") {
-            nodes().any { it.isEditable } || run {
-                nodes().firstOrNull { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                SystemClock.sleep(200)
-                false
-            }
-        }
-        val field = checkNotNull(nodes().firstOrNull { it.isEditable })
-        val words = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "ducking calls")
-        }
-        assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, words))
+        scrollUntil(UiText.get(R.string.settings_section_system))
+        setSearch("ducking calls")
         val result = UiText.get(R.string.voice_duck_calls)
         await("the search result") { text(result) != null && text(UiText.get(R.string.settings_section_home)) == null }
         click(result)
@@ -202,7 +186,8 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         val launched = instrumentation.startActivitySync(ControlsNavigation.intent(app, ControlsRoute.SETTINGS)) as MainActivity
         activity = launched
         val navigation = ViewModelProvider(launched)[ControlsNavigationViewModel::class.java]
-        await("Settings") { navigation.state.value.route == ControlsRoute.SETTINGS && text(UiText.get(R.string.settings_section_sound)) != null }
+        await("Settings") { navigation.state.value.route == ControlsRoute.SETTINGS && text(UiText.get(R.string.settings_section_home)) != null }
+        scrollUntil(UiText.get(R.string.settings_section_sound))
         click(UiText.get(R.string.settings_section_sound))
         await("Sound and media") { navigation.state.value.route == ControlsRoute.SOUND }
         await("its first group") { text(UiText.get(R.string.settings_startup_volume_title)) != null }
@@ -224,6 +209,116 @@ class SettingsNavigationTest : InstrumentationTestCase() {
             val result = searchSettings("Apollo", resources::getString).single()
             assertEquals(ControlsRoute.VEHICLE, result.route)
             assertEquals(SettingsPartId.VEHICLE_ASSISTANCE, result.part)
+        }
+    }
+
+    fun testCatalogSurfacesAndContextualNavigationCommands() {
+        val navigation = launchSettings()
+        val cluster = UiText.get(R.string.settings_section_driver)
+        val home = UiText.get(R.string.settings_section_home)
+        await("top-level cluster and home tiles") { text(cluster) != null && text(home) != null }
+        val homeBounds = bounds(checkNotNull(text(home)))
+        val clusterBounds = bounds(checkNotNull(text(cluster)))
+        val compact = app.resources.displayMetrics.widthPixels < 1000
+        if (compact) assertTrue(clusterBounds.top > homeBounds.bottom)
+        else assertTrue(clusterBounds.left > homeBounds.right && kotlin.math.abs(clusterBounds.top - homeBounds.top) < 8)
+        capture("settings-overview")
+
+        val navbar = UiText.get(R.string.settings_section_nav_bar)
+        scrollUntil(navbar)
+        click(navbar)
+        await("factory nav bar selectors") {
+            navigation.state.value.route == ControlsRoute.NAV_BAR && text(UiText.get(R.string.ui_69)) != null
+        }
+        capture("settings-nav-bar")
+        click(UiText.get(R.string.cockpit_back))
+
+        val dock = UiText.get(R.string.settings_section_dock)
+        await("Settings behind the nav bar") { navigation.state.value.route == ControlsRoute.SETTINGS }
+        scrollUntil(dock)
+        click(dock)
+        await("Controls dock switches") {
+            navigation.state.value.route == ControlsRoute.QUICK_ACTIONS && text(UiText.get(R.string.quick_actions_enabled)) != null
+        }
+        val dockArea = UiText.get(R.string.quick_actions_area)
+        val dockSwitch = UiText.get(R.string.quick_actions_enabled)
+        val dockWasEnabled = text(dockArea) != null
+        if (!dockWasEnabled) click(dockSwitch)
+        try {
+            await("dock arrangement and shortcut controls") { text(dockArea) != null }
+            capture("settings-dock")
+        } finally {
+            if (!dockWasEnabled) click(dockSwitch)
+        }
+        click(UiText.get(R.string.cockpit_back))
+
+        await("Settings behind the dock") { navigation.state.value.route == ControlsRoute.SETTINGS }
+        val compactGuidance = UiText.get(R.string.driver_navigation_card)
+        setSearch(compactGuidance)
+        click(compactGuidance)
+        await("instrument cluster opened at navigation from search") {
+            navigation.state.value.route == ControlsRoute.DRIVER_DISPLAY &&
+                navigation.state.value.focus == SettingsPartId.DRIVER_NAVIGATION.name && text(compactGuidance) != null
+        }
+        val related = UiText.get(R.string.voice_guide_group_navigation_summary)
+        scrollUntil(related)
+        capture("settings-instrument-cluster-navigation")
+        click(related)
+        val openNavigator = UiText.get(R.string.voice_effect_navigator)
+        val restartNavigator = UiText.get(R.string.voice_effect_restart_navigator)
+        await("both navigation commands in the existing catalog") {
+            navigation.state.value.route == ControlsRoute.VOICE_CATALOG &&
+                navigation.state.value.focus == VoiceCatalogLink.NAVIGATION.name && text(openNavigator) != null &&
+                text(restartNavigator) != null && text(UiText.get(R.string.voice_effect_music)) == null
+        }
+        capture("settings-voice-navigation")
+        click(openNavigator)
+        await("Navigator command details") { text(UiText.get(R.string.voice_guide_say)) != null }
+        click(UiText.get(R.string.ui_172))
+        click(UiText.get(R.string.cockpit_back))
+        await("back to the instrument cluster at its voice link") {
+            navigation.state.value.route == ControlsRoute.DRIVER_DISPLAY && text(related) != null
+        }
+        click(UiText.get(R.string.cockpit_back))
+        await("back to the same settings search") {
+            navigation.state.value.route == ControlsRoute.SETTINGS && text(compactGuidance) != null
+        }
+        setSearch("")
+        click(cluster)
+        await("the instrument cluster media area") {
+            navigation.state.value.route == ControlsRoute.DRIVER_DISPLAY && text(UiText.get(R.string.driver_media_heading)) != null
+        }
+        capture("settings-instrument-cluster")
+    }
+
+    fun testSearchCanOpenTheCatalogAndAWindowCommandCanReturnDirectly() {
+        val navigation = launchSettings()
+        val voice = UiText.get(R.string.ui_34)
+        setSearch(voice)
+        click(voice)
+        await("the complete voice catalog") {
+            navigation.state.value.route == ControlsRoute.VOICE_CATALOG &&
+                navigation.state.value.focus == null && text(UiText.get(R.string.voice_guide_group_apps)) != null
+        }
+        click(UiText.get(R.string.cockpit_back))
+        await("the query after Back") {
+            navigation.state.value.route == ControlsRoute.SETTINGS &&
+                nodes().any { it.isEditable && it.text?.toString() == voice }
+        }
+        val windows = UiText.get(R.string.settings_section_windows)
+        setSearch(windows)
+        click(windows)
+        val split = UiText.get(R.string.voice_link_split)
+        await("Windows and displays") { navigation.state.value.route == ControlsRoute.WINDOWS }
+        scrollUntil(split)
+        click(split)
+        await("the exact Split command") {
+            navigation.state.value.focus == VoiceCatalogLink.SPLIT.name &&
+                text(UiText.get(R.string.voice_effect_split)) != null && text(UiText.get(R.string.voice_guide_say)) != null
+        }
+        click(UiText.get(R.string.cockpit_back))
+        await("back to the application window controls") {
+            navigation.state.value.route == ControlsRoute.WINDOWS && text(split) != null
         }
     }
 
@@ -258,6 +353,35 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         instrumentation.waitForIdleSync()
     }
 
+    private fun launchSettings(): ControlsNavigationViewModel {
+        val launched = instrumentation.startActivitySync(ControlsNavigation.intent(app, ControlsRoute.SETTINGS)) as MainActivity
+        activity = launched
+        return ViewModelProvider(launched)[ControlsNavigationViewModel::class.java]
+    }
+
+    private fun setSearch(query: String) {
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
+        await("editable settings search") {
+            val field = nodes().firstOrNull { it.isEditable && it.isVisibleToUser }
+            if (field != null) return@await field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            nodes().firstOrNull { node -> node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD } }
+                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            false
+        }
+    }
+
+    private fun capture(screen: String) {
+        // The screen's accessible controls can arrive before its finite entrance fade finishes.
+        SystemClock.sleep(450)
+        instrumentation.waitForIdleSync()
+        val output = File(app.filesDir, "settings-layout").apply { check(isDirectory || mkdirs()) }
+        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        File(output, "$screen-${bitmap.width}.png").outputStream().use {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        bitmap.recycle()
+    }
+
     private fun click(value: String) {
         await("actionable $value") {
             val target = control(value) ?: return@await false
@@ -278,7 +402,7 @@ class SettingsNavigationTest : InstrumentationTestCase() {
     }
 
     private fun text(value: String): AccessibilityNodeInfo? =
-        nodes().firstOrNull { it.refresh() && it.isVisibleToUser && it.text?.toString() == value }
+        nodes().firstOrNull { it.refresh() && it.isVisibleToUser && !it.isEditable && it.text?.toString() == value }
 
     private fun nodes(): Sequence<AccessibilityNodeInfo> {
         fun walk(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {

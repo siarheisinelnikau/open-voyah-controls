@@ -16,15 +16,32 @@ class SettingsStructureTest {
         R.string.settings_part_ducking to "Media ducking",
         R.string.appearance_accent to "Accent colour",
         R.string.settings_part_theme to "Theme",
+        R.string.driver_navigation_card to "Compact navigation card",
+        R.string.settings_part_driver_navigation to "Navigation in the left area",
+        R.string.settings_section_driver to "Instrument cluster",
+        R.string.settings_section_nav_bar to "Factory nav bar",
+        R.string.settings_section_dock to "Controls dock",
+        R.string.ui_34 to "Voice commands",
     )
     private val label: (Int) -> String = { labels[it] ?: "#$it" }
 
     @Test
-    fun everySectionHasItsOwnRouteAndTheHubListsTen() {
-        assertEquals(10, SettingsSection.entries.size)
+    fun everySectionHasItsOwnRouteAndAppearsOnceInTheHub() {
+        assertEquals(SettingsSection.entries, SettingsGroup.entries.flatMap { it.sections.asList() })
         assertEquals(SettingsSection.entries.size, SettingsSection.entries.map { it.route }.toSet().size)
         SettingsSection.entries.forEach { assertEquals(it, SettingsSection.of(it.route)) }
         assertNull(SettingsSection.of(ControlsRoute.SETTINGS))
+    }
+
+    @Test
+    fun searchSeparatesTheNavBarAndDockAndOpensDriverNavigationInPlace() {
+        assertEquals(ControlsRoute.NAV_BAR, searchSettings("factory nav bar", label).single().route)
+        assertEquals(ControlsRoute.QUICK_ACTIONS, searchSettings("controls dock", label).single().route)
+        val guidance = searchSettings("compact navigation", label).single()
+        assertEquals(ControlsRoute.DRIVER_DISPLAY, guidance.route)
+        assertEquals(SettingsPartId.DRIVER_NAVIGATION, guidance.part)
+        assertEquals(guidance, searchSettings("instrument cluster compact navigation", label).single())
+        assertEquals(ControlsRoute.VOICE_CATALOG, searchSettings("voice commands", label).single().route)
     }
 
     @Test
@@ -55,6 +72,9 @@ class SettingsStructureTest {
         assertEquals(change, RecentChange.decode(change.encode()))
         val page = RecentChange(ControlsRoute.QUICK_ACTIONS, null)
         assertEquals(page, RecentChange.decode(page.encode()))
+        assertEquals(page, RecentChange.decode("BUTTONS|BUTTONS_DOCK"))
+        assertEquals(RecentChange(ControlsRoute.NAV_BAR, SettingsPartId.NAV_BAR_ASSIGNMENTS),
+            RecentChange.decode("BUTTONS|BUTTONS_PANEL"))
         assertNull(RecentChange.decode("APPS"))
         assertNull(RecentChange.decode("NO_SUCH_ROUTE|HOME_GRID"))
         assertEquals(RecentChange(ControlsRoute.SOUND, null), RecentChange.decode("SOUND|NO_SUCH_PART"))

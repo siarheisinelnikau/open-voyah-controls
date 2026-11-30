@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="window_strip_title">"Android панелі жолағын резервациялау (тәжірибе)"</string>
+    <string name="window_strip_title">Зауыттық навигация жолағына орын қалдыру (сынақ режимі)</string>
     <string name="window_strip_enable_title">"Android панеліне жолды сақтау керек пе?"</string>
     <string name="window_strip_enable_message">"Басты құрылғыда эксперименттік функция әлі тексерілмеген.\n\nAndroid барлық орталық экранның барлық терезелерін сол жақ панельдің оң жағына орналастырады - Controls әрбір қолданбаны жылжытудың орнына. Ашылған қолданбалар бір рет қайта басталады.\n\nЕгер функция қосылған кезде жүйелік процесс қайта басталса, Controls оны өздігінен өшіреді. Оны кез келген уақытта өшіруге болады."</string>
     <string name="window_strip_disable_title">"Панелдің жолағын резервациялаудан бас тарту?"</string>

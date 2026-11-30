@@ -33,6 +33,8 @@ import org.openvoyah.controls.presentation.theme.CockpitSection
 import org.openvoyah.controls.presentation.theme.CockpitSwitch
 import org.openvoyah.controls.presentation.theme.CockpitTextField
 import org.openvoyah.controls.presentation.theme.SettingInfo
+import org.openvoyah.controls.presentation.voice.VoiceCatalogAction
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 /** Shows the bridge error in place of a part that needs the bridge; true when the part has nothing else to show. */
 @Composable
@@ -42,12 +44,11 @@ private fun unavailable(state: HomeControlsState): Boolean {
 }
 
 /**
- * Settings → Home screen → Factory home screen: the Navigator map card, the weather and the media card's sources of the
- * factory launcher.
+ * The navigation card of the factory launcher on the central display.
  */
 @Composable
-internal fun HomeFactoryScreen(state: HomeControlsState, actions: HomeActions) {
-    CockpitSection(UiText.get(R.string.settings_part_factory_home), CockpitIcon.HOME, UiText.get(R.string.settings_factory_home_summary)) {
+internal fun HomeFactoryNavigation(state: HomeControlsState, actions: HomeActions, openVoice: (VoiceCatalogLink) -> Unit) {
+    CockpitSection(UiText.get(R.string.settings_part_home_navigation), CockpitIcon.HOME) {
         if (unavailable(state)) return@CockpitSection
         if (!state.navigatorHomeCardSupported) {
             Text(UiText.get(R.string.settings_factory_home_unsupported), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -79,6 +80,14 @@ internal fun HomeFactoryScreen(state: HomeControlsState, actions: HomeActions) {
             CockpitAction(UiText.get(R.string.home_navigator_widget_settings), { actions.command(HomeCommand.NAVIGATOR_WIDGET) },
                 guideId = R.string.home_navigator_widget_settings)
         }
+        VoiceCatalogAction(VoiceCatalogLink.NAVIGATION, R.string.voice_guide_group_navigation_summary, openVoice)
+    }
+}
+
+@Composable
+internal fun HomeFactoryCards(state: HomeControlsState, actions: HomeActions, openVoice: (VoiceCatalogLink) -> Unit) {
+    if (!state.available || !state.navigatorHomeCardSupported) return
+    CockpitSection(UiText.get(R.string.settings_part_factory_home), CockpitIcon.HOME, UiText.get(R.string.settings_factory_home_summary)) {
         CockpitSwitch(R.string.home_weather_card, state.weatherCard, change = actions::weatherCard)
         if (state.weatherCard) {
             CockpitTextField(state.weatherCity, actions::weatherCity,
@@ -86,19 +95,38 @@ internal fun HomeFactoryScreen(state: HomeControlsState, actions: HomeActions) {
         }
         CockpitSwitch(R.string.home_media_card_apps, state.mediaCardApps, change = actions::mediaCardApps)
         CockpitSwitch(R.string.home_media_card_hide_online, state.mediaCardHideOnline, change = actions::mediaCardHideOnline)
+        VoiceCatalogAction(VoiceCatalogLink.MEDIA, R.string.voice_link_media, openVoice)
     }
-    if (state.available) {
-        CockpitSection(UiText.get(R.string.driver_media_heading), CockpitIcon.DISPLAY,
-            UiText.get(R.string.driver_media_description)) {
-            if (!state.driverMediaHasPin) CockpitFeedback(UiText.get(R.string.driver_media_missing_pin), error = true)
-            CockpitSwitch(R.string.home_cluster_card_apps, state.clusterCardApps, change = actions::clusterCardApps)
-            CockpitSwitch(R.string.driver_media_layout, state.driverMediaLayout, enabled = state.clusterCardApps,
-                change = actions::driverMediaLayout)
-            CockpitSwitch(R.string.driver_navigation_card, state.driverNavigationCard, change = actions::driverNavigationCard)
-            Text(UiText.get(R.string.driver_navigation_description), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.driverNavigatorSupported) DriverNavigatorActions(state, actions)
-        }
+}
+
+@Composable
+internal fun HomeDriverMedia(
+    state: HomeControlsState, actions: HomeActions, mediaAccess: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit,
+) {
+    CockpitSection(UiText.get(R.string.driver_media_heading), CockpitIcon.PLAY,
+        UiText.get(R.string.driver_media_description)) {
+        if (unavailable(state)) return@CockpitSection
+        if (!state.driverMediaHasPin) CockpitFeedback(UiText.get(R.string.driver_media_missing_pin), error = true)
+        CockpitSwitch(R.string.home_cluster_card_apps, state.clusterCardApps, change = actions::clusterCardApps)
+        CockpitSwitch(R.string.driver_media_layout, state.driverMediaLayout, enabled = state.clusterCardApps,
+            change = actions::driverMediaLayout)
+        CockpitChoice(R.string.display_media_access, UiText.get(R.string.settings_section_sound), onClick = mediaAccess)
+        VoiceCatalogAction(VoiceCatalogLink.MEDIA, R.string.voice_link_media, openVoice)
+    }
+}
+
+@Composable
+internal fun HomeDriverNavigation(
+    state: HomeControlsState, actions: HomeActions, navigationFeed: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit,
+) {
+    if (!state.available) return
+    CockpitSection(UiText.get(R.string.settings_part_driver_navigation), CockpitIcon.DISPLAY) {
+        CockpitSwitch(R.string.driver_navigation_card, state.driverNavigationCard, change = actions::driverNavigationCard)
+        Text(UiText.get(R.string.driver_navigation_description), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (state.driverNavigatorSupported) DriverNavigatorActions(state, actions)
+        CockpitChoice(R.string.display_navigation, UiText.get(R.string.settings_section_windows), onClick = navigationFeed)
+        VoiceCatalogAction(VoiceCatalogLink.NAVIGATION, R.string.voice_guide_group_navigation_summary, openVoice)
     }
 }
 
@@ -116,10 +144,10 @@ private fun DriverNavigatorActions(state: HomeControlsState, actions: HomeAction
     state.driverNavigatorFeedback?.let { CockpitFeedback(it.message(), error = !it.successful()) }
 }
 
-/** Settings → Buttons → Factory panel: the app shortcuts of the launcher panel. */
+/** The shortcuts on the factory launcher nav bars. */
 @Composable
-internal fun HomePanel(state: HomeControlsState, actions: HomeActions) {
-    CockpitSection(UiText.get(R.string.ui_67), CockpitIcon.BUTTONS, UiText.get(R.string.ui_68)) {
+internal fun HomeNavBar(state: HomeControlsState, actions: HomeActions, openVoice: (VoiceCatalogLink) -> Unit) {
+    CockpitSection(UiText.get(R.string.settings_part_nav_assignments), CockpitIcon.NAV_BAR, UiText.get(R.string.ui_68)) {
         if (unavailable(state)) return@CockpitSection
         ActivationPaused(state.activationPaused)
         CockpitFeedback(state.health)
@@ -127,6 +155,9 @@ internal fun HomePanel(state: HomeControlsState, actions: HomeActions) {
         state.panels.forEach { row -> key(row.slot) {
             CockpitChoice(row.title, row.action, guideId = R.string.ui_67) { actions.choosePanel(row.slot) }
         } }
+        if (state.panels.any { it.slot == "navbar01" }) {
+            VoiceCatalogAction(VoiceCatalogLink.NAVIGATION, R.string.voice_guide_group_navigation_summary, openVoice)
+        }
     }
 }
 

@@ -53,9 +53,11 @@ import org.openvoyah.controls.platform.media.PreviewMediaSources
 import org.openvoyah.controls.presentation.theme.CockpitDialogs
 import org.openvoyah.controls.presentation.theme.ControlsTheme
 
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
+
 /** The route owns its surface, dialogs and models; the host owns Android permission handoffs. */
 @Composable
-internal fun DisplayDestination(back: () -> Unit) {
+internal fun DisplayDestination(back: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit) {
     val activity = LocalContext.current.displayActivity()
     val app = activity.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -151,6 +153,7 @@ internal fun DisplayDestination(back: () -> Unit) {
             }
         },
         previewMedia = { if (active()) model.showPreviewMedia(it) },
+        openVoice = { target -> if (active()) openVoice(target) },
         previewNavigation = { if (active()) model.showPreviewNavigation(it) },
         playbackProgress = { if (active()) model.showPlaybackProgress(it) },
         albumArtwork = { if (active()) model.showAlbumArtwork(it) },

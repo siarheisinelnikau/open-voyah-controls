@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_guide_group_navigation">Navigation</string>
+    <string name="voice_guide_group_navigation_summary">Open or restart Navigator</string>
+    <string name="voice_link_media">Playback and volume</string>
+    <string name="voice_link_split">Open an app pair in split screen</string>
+</resources>

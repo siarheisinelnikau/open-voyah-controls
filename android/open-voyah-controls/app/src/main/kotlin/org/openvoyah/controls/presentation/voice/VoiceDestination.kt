@@ -63,7 +63,7 @@ import org.openvoyah.controls.presentation.theme.SettingGuideHeading
 
 /** Voice configuration stays inside the app's navigation; recording uses the dedicated overlay. */
 @Composable
-internal fun VoiceDestination(back: () -> Unit, tryVoice: () -> Unit) {
+internal fun VoiceDestination(back: () -> Unit, tryVoice: () -> Unit, catalogLink: VoiceCatalogLink? = null) {
     val activity = checkNotNull(LocalContext.current.voiceActivity()) { "Voice settings require a ComponentActivity" }
     val settings = remember(activity) {
         ViewModelProvider(activity, object : ViewModelProvider.Factory {
@@ -198,7 +198,7 @@ internal fun VoiceDestination(back: () -> Unit, tryVoice: () -> Unit) {
     LaunchedEffect(activity) { withContext(Dispatchers.IO) { SpeechModelDownloads.refresh(activity) } }
     val config = state.configuration
     if (config == null) {
-        CockpitDetail(voiceText(R.string.voice_options_title), null, back) {
+        CockpitDetail(voiceText(if (catalogLink == null) R.string.voice_options_title else R.string.ui_34), null, back) {
             Text(state.startupError?.let { voiceText(R.string.ui_164) + it } ?: voiceText(R.string.voice_catalog_loading),
                 style = MaterialTheme.typography.bodyLarge)
             if (state.startupError != null) {
@@ -208,13 +208,20 @@ internal fun VoiceDestination(back: () -> Unit, tryVoice: () -> Unit) {
         return
     }
 
+    val openCommand: (VoiceCatalog.Command) -> Unit = { command ->
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) actions.showCommand(command)
+    }
+    if (catalogLink != null) {
+        LinkedVoiceCatalog(catalogLink, config.catalog, config.assigned, openCommand, configure = { command ->
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !settings.state.value.busy) actions.chooseApp(command)
+        }, back = back)
+        return
+    }
     val status = state.message?.let { (it.resource?.let(::voiceText).orEmpty() + it.detail.orEmpty()) }
     VoiceSettingsScreen(config.catalog, config.language,
         RecognitionEngine.effective(config.engine, config.language, SpeechModels.zipformerSupported(), engineFailures.keys),
         config.vehicleCommandsReviewed, config.assigned, status,
-        microphoneState, { pendingTry = false; recoverMicrophone() }, { command ->
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) actions.showCommand(command)
-        }, { option ->
+        microphoneState, { pendingTry = false; recoverMicrophone() }, openCommand, { option ->
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !settings.state.value.busy) {
                 when (option) {
                     VoiceOption.TRY_VOICE -> { pendingTry = true; recoverMicrophone() }
@@ -399,7 +406,7 @@ private class VoiceDestinationDialogs(
         }
     }
 
-    private fun chooseApp(command: VoiceCatalog.Command) {
+    fun chooseApp(command: VoiceCatalog.Command) {
         when {
             VoiceCommandUseCase.isWeather(command.id()) -> { model.message(R.string.weather_offline); return }
             command.id().startsWith("Call_") -> { model.message(R.string.ui_190); return }

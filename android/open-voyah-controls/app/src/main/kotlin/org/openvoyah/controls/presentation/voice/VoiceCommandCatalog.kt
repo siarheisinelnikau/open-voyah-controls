@@ -176,37 +176,42 @@ private fun VoiceCatalogRow(guide: VoiceCommandGuide, open: () -> Unit) {
 
 @Composable
 internal fun VoiceCommandDetails(guide: VoiceCommandGuide, close: () -> Unit, configure: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val phrases = guide.command.phrases().distinct().drop(1)
-    var variantLimit by rememberSaveable(guide.command.id()) { mutableIntStateOf(5) }
     val category = UiText.get(guide.category.title)
     CockpitModal(category, headerAction = { CockpitTextAction(UiText.get(R.string.ui_172), close) }, footer = if (guide.canAssignApp) {
         { CockpitAction(UiText.get(R.string.ui_188), configure, guideId = R.string.ui_188) }
     } else null) {
-        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.tertiaryContainer,
-            border = BorderStroke(1.dp, colors.outlineVariant)) {
-            Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                CockpitGlyph(CockpitIcon.VOICE, tint = colors.onTertiaryContainer)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(UiText.get(R.string.voice_guide_say), color = colors.onTertiaryContainer,
-                        style = MaterialTheme.typography.labelLarge)
-                    Text(guide.command.title(), color = colors.onTertiaryContainer, style = MaterialTheme.typography.headlineSmall)
-                }
+        VoiceCommandContent(guide)
+    }
+}
+
+@Composable
+internal fun VoiceCommandContent(guide: VoiceCommandGuide) {
+    val colors = MaterialTheme.colorScheme
+    val phrases = guide.command.phrases().distinct().drop(1)
+    var variantLimit by rememberSaveable(guide.command.id()) { mutableIntStateOf(5) }
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.tertiaryContainer,
+        border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            CockpitGlyph(CockpitIcon.VOICE, tint = colors.onTertiaryContainer)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(UiText.get(R.string.voice_guide_say), color = colors.onTertiaryContainer,
+                    style = MaterialTheme.typography.labelLarge)
+                Text(guide.command.title(), color = colors.onTertiaryContainer, style = MaterialTheme.typography.headlineSmall)
             }
         }
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(UiText.get(R.string.voice_guide_effect), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            Text(guide.effect, style = MaterialTheme.typography.bodyLarge)
-            guide.note?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(UiText.get(R.string.voice_guide_effect), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Text(guide.effect, style = MaterialTheme.typography.bodyLarge)
+        guide.note?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    }
+    if (phrases.isNotEmpty()) {
+        HorizontalDivider(color = colors.outlineVariant)
+        Text(UiText.get(R.string.voice_guide_variants), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        for (phrase in phrases.take(variantLimit)) {
+            Box(Modifier.padding(horizontal = 4.dp)) { Text(phrase, color = colors.onSurfaceVariant) }
         }
-        if (phrases.isNotEmpty()) {
-            HorizontalDivider(color = colors.outlineVariant)
-            Text(UiText.get(R.string.voice_guide_variants), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            for (phrase in phrases.take(variantLimit)) {
-                Box(Modifier.padding(horizontal = 4.dp)) { Text(phrase, color = colors.onSurfaceVariant) }
-            }
-            if (variantLimit < phrases.size) CockpitTextAction(UiText.get(R.string.voice_guide_more)) { variantLimit += 15 }
-        }
+        if (variantLimit < phrases.size) CockpitTextAction(UiText.get(R.string.voice_guide_more)) { variantLimit += 15 }
     }
 }

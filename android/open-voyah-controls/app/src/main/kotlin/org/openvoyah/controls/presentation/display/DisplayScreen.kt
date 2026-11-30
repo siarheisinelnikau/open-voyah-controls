@@ -32,6 +32,8 @@ import org.openvoyah.controls.presentation.theme.CockpitIcon
 import org.openvoyah.controls.presentation.theme.CockpitReveal
 import org.openvoyah.controls.presentation.theme.CockpitSection
 import org.openvoyah.controls.presentation.theme.CockpitSwitch
+import org.openvoyah.controls.presentation.voice.VoiceCatalogAction
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 @Composable
 internal fun DisplayScreen(
@@ -39,6 +41,7 @@ internal fun DisplayScreen(
     media: DisplayViewModel.Player?, preferredMediaLabel: String, back: () -> Unit,
     needsMediaAccess: Boolean, canvasDensity: Density,
     chooseDensity: () -> Unit, mediaAccess: () -> Unit, configureNavigation: () -> Unit,
+    openVoice: (VoiceCatalogLink) -> Unit,
     previewMedia: (Boolean) -> Unit, previewNavigation: (Boolean) -> Unit,
     playbackProgress: (Boolean) -> Unit,
     albumArtwork: (Boolean) -> Unit, transportControls: (Boolean) -> Unit,
@@ -69,6 +72,7 @@ internal fun DisplayScreen(
                 if (needsMediaAccess && state.previewContent.showMedia) {
                     CockpitFeedback(label(R.string.display_preview_media_access_required))
                 }
+                VoiceCatalogAction(VoiceCatalogLink.NAVIGATION, R.string.voice_guide_group_navigation_summary, openVoice)
             }
         }, second = {
             CockpitSection(label(R.string.virtual_display), CockpitIcon.DISPLAY, label(R.string.display_preview_description)) {

@@ -14,14 +14,15 @@ import org.openvoyah.controls.domain.seatmemory.SeatMemoryAction
 import org.openvoyah.controls.domain.seatmemory.SeatMemorySlot
 import org.openvoyah.controls.domain.settings.AppPalette
 import org.openvoyah.controls.presentation.seatmemory.SeatMemoryPrompt
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 internal enum class ControlsRoute {
     APPS, SETTINGS, BUTTONS, VOICE, DISPLAY, VEHICLE, SEAT_MEMORY, SERVICE_REMINDER, QUICK_ACTIONS, ROUTINES,
     CLUSTER, UPDATES, VEHICLE_AUTOMATION, SEASONAL_CLIMATE, CONDITIONAL_RULES, FACTORY_ASSISTANCE,
     DIAGNOSTICS, KEYBOARD, ACTION_PERMISSIONS, TEXT_OVERLAYS,
     // Sections of Settings that have no page of their own elsewhere.
-    HOME_SCREEN, WINDOWS, SOUND, APPEARANCE, LANGUAGE, SYSTEM,
-    TRIPS,
+    HOME_SCREEN, DRIVER_DISPLAY, NAV_BAR, WINDOWS, SOUND, APPEARANCE, LANGUAGE, SYSTEM,
+    TRIPS, VOICE_CATALOG,
 }
 
 internal enum class RouteDirection { FORWARD, BACK, REPLACE }
@@ -46,8 +47,8 @@ internal data class ControlsNavigationState(
     val driverMemoryGuide: SeatMemoryPrompt.Factory? = null,
     val seatMemoryVisit: Any? = null,
     val arrival: RouteArrival = RouteArrival(0),
-    // The part of a Settings section that a search result or a jump row opened; kept in memory only. Every request
-    // counts up, so asking for the same group again scrolls to it again.
+    // The group or command opened by a search result or a contextual link. Every request counts up,
+    // so asking for the same Settings group again scrolls to it again.
     val focus: String? = null,
     val focusRequest: Long = 0,
 ) {
@@ -92,6 +93,7 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
         restore(saved.get<ArrayList<String>>("routes")), saved.get<Long>("entries") ?: 0L,
         entryDesktop = AppGridDesktop.entries.firstOrNull { it.storedValue == saved.get<String>("entryDesktop") },
         temporaryPalette = AppPalette.entries.firstOrNull { it.preferenceId == saved.get<String>("temporaryPalette") },
+        focus = saved.get<String>("voiceCatalogFocus"),
     ))
     val state = current.asStateFlow()
     val temporaryPalette = state.map { it.temporaryPalette }.distinctUntilChanged()
@@ -159,6 +161,8 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
     /** Opens a Settings section at one of its parts, as a search result does. */
     fun open(route: ControlsRoute, focus: String?) = openRoute(route, current.value.temporaryPalette, focus)
 
+    fun openVoiceCatalog(target: VoiceCatalogLink) = open(ControlsRoute.VOICE_CATALOG, target.name)
+
     private fun openRoute(route: ControlsRoute, palette: AppPalette?, focus: String? = null) {
         val previous = current.value
         if (route == previous.route) {
@@ -194,6 +198,7 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
         saved["entries"] = state.entry
         saved["entryDesktop"] = state.entryDesktop?.storedValue
         saved["temporaryPalette"] = state.temporaryPalette?.preferenceId
+        saved["voiceCatalogFocus"] = state.focus.takeIf { state.route == ControlsRoute.VOICE_CATALOG }
         val opened = state.route != previous.route || state.entry != previous.entry
         current.value = state.copy(seatMemoryVisit = visit,
             arrival = if (opened) RouteArrival(previous.arrival.number + 1) else previous.arrival)

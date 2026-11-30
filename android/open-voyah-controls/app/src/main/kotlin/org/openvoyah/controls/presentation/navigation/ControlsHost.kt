@@ -83,6 +83,7 @@ import org.openvoyah.controls.presentation.vehicle.automation.seasonalClimateMod
 import org.openvoyah.controls.presentation.vehicle.automation.vehicleAutomationModel
 import org.openvoyah.controls.presentation.vehicle.comfort.ObserveAdaptiveControlsBrightness
 import org.openvoyah.controls.presentation.voice.VoiceDestination
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 @Composable
 internal fun ControlsHost(
@@ -140,39 +141,45 @@ internal fun ControlsHost(
         val embed: @Composable (ControlsRoute) -> Unit = { inner ->
             CompositionLocalProvider(LocalCockpitEmbedded provides true) { Page(inner, destination, raw = true) }
         }
+        val sectionPage: @Composable () -> Unit = {
+            ControlsSettingsDestination(route, destination.focus, destination.focusRequest,
+                resetSectionScroll = destination.direction != RouteDirection.BACK,
+                back = navigation::back, open = navigation::open, openPart = navigation::open,
+                appearance = appearance, onPaletteSelected = navigation::clearTemporaryPalette,
+                vehicleReport = { showVehicleDiagnostics = true }, embed = embed)
+        }
         when (route) {
             ControlsRoute.APPS -> AppsDestination(destination.entry, destination.entryDesktop, navigation::open,
                 listen, animateDesktopPaging = look.settings?.animateRoutes == true)
-            ControlsRoute.SETTINGS, ControlsRoute.BUTTONS, ControlsRoute.HOME_SCREEN, ControlsRoute.WINDOWS,
-            ControlsRoute.SOUND, ControlsRoute.APPEARANCE, ControlsRoute.LANGUAGE, ControlsRoute.SYSTEM ->
-                ControlsSettingsDestination(route, destination.focus, destination.focusRequest, navigation::back, navigation::open,
-                    navigation::open, appearance, navigation::clearTemporaryPalette,
-                    vehicleReport = { showVehicleDiagnostics = true }, embed = embed)
+            ControlsRoute.SETTINGS, ControlsRoute.BUTTONS, ControlsRoute.HOME_SCREEN, ControlsRoute.DRIVER_DISPLAY,
+            ControlsRoute.NAV_BAR, ControlsRoute.WINDOWS,
+            ControlsRoute.SOUND, ControlsRoute.APPEARANCE, ControlsRoute.LANGUAGE, ControlsRoute.SYSTEM -> sectionPage()
             ControlsRoute.VOICE -> VoiceDestination(navigation::back, listen)
-            ControlsRoute.DISPLAY -> DisplayDestination(navigation::back)
+            ControlsRoute.VOICE_CATALOG -> VoiceDestination(navigation::back, listen,
+                VoiceCatalogLink.entries.firstOrNull { it.name == destination.focus } ?: VoiceCatalogLink.ALL)
+            ControlsRoute.DISPLAY -> DisplayDestination(navigation::back, navigation::openVoiceCatalog)
             ControlsRoute.VEHICLE -> if (!raw) {
-                ControlsSettingsDestination(route, destination.focus, destination.focusRequest, navigation::back, navigation::open,
-                    navigation::open, appearance, navigation::clearTemporaryPalette,
-                    vehicleReport = { showVehicleDiagnostics = true }, embed = embed)
+                sectionPage()
             } else VehicleSettingsDestination(navigation::back,
                 seatMemory = { navigation.open(ControlsRoute.SEAT_MEMORY) },
                 // Drawn inside Settings → Vehicle, these rows move the page to the group instead of opening a page.
                 serviceReminder = { navigation.open(ControlsRoute.VEHICLE, SettingsPartId.VEHICLE_SERVICE.name) },
                 assistance = { navigation.open(ControlsRoute.VEHICLE, SettingsPartId.VEHICLE_ASSISTANCE.name) },
                 trips = { navigation.open(ControlsRoute.TRIPS) },
+                openVoice = navigation::openVoiceCatalog,
             )
             ControlsRoute.VEHICLE_AUTOMATION -> if (!raw) {
-                ControlsSettingsDestination(route, destination.focus, destination.focusRequest, navigation::back, navigation::open,
-                    navigation::open, appearance, navigation::clearTemporaryPalette,
-                    vehicleReport = { showVehicleDiagnostics = true }, embed = embed)
+                sectionPage()
             } else VehicleAutomationDestination(activity.vehicleAutomationModel(), navigation::back,
                 climate = { navigation.open(ControlsRoute.VEHICLE_AUTOMATION, SettingsPartId.AUTOMATION_CLIMATE.name) },
                 rules = { navigation.open(ControlsRoute.VEHICLE_AUTOMATION, SettingsPartId.AUTOMATION_RULES.name) },
                 routines = { navigation.open(ControlsRoute.VEHICLE_AUTOMATION, SettingsPartId.AUTOMATION_ROUTINES.name) },
                 factoryLighting = factory.intent(FactoryVehicleDestination.LIGHTING)?.let { { openFactory(FactoryVehicleDestination.LIGHTING) } },
                 factoryDriving = factory.intent(FactoryVehicleDestination.VEHICLE)?.let { { openFactory(FactoryVehicleDestination.VEHICLE) } },
+                openVoice = navigation::openVoiceCatalog,
             )
-            ControlsRoute.SEASONAL_CLIMATE -> SeasonalClimateDestination(activity.seasonalClimateModel(), navigation::back)
+            ControlsRoute.SEASONAL_CLIMATE -> SeasonalClimateDestination(activity.seasonalClimateModel(), navigation::back,
+                navigation::openVoiceCatalog)
             ControlsRoute.CONDITIONAL_RULES -> ConditionalRulesDestination(navigation::back, editRoutines = {
                 if (raw) navigation.open(ControlsRoute.VEHICLE_AUTOMATION, SettingsPartId.AUTOMATION_ROUTINES.name)
                 else navigation.open(ControlsRoute.ROUTINES)

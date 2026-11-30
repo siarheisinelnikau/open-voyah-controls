@@ -12,6 +12,9 @@ class VoiceCommandGuideTest {
             val input = checkNotNull(VoiceCatalog::class.java.getResourceAsStream("/$resource.tsv"))
             val catalog = VoiceCatalog(input, SpokenValueCommands.commands(language))
             assertEquals(language, catalog.all().map { it.id() }.toSet(), guidedVoiceCommandIds)
+            val contextCommands = VoiceCatalogLink.entries.mapNotNull { it.commandId } +
+                listOf("Navigator", "RestartNavigator")
+            for (id in contextCommands) assertEquals("$language / $id", id, catalog.byId(id)?.id())
         }
     }
 

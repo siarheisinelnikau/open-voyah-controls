@@ -22,7 +22,11 @@ internal data class RecentChange(val route: ControlsRoute, val part: SettingsPar
             val (route, part) = value.split('|').let { it[0] to it.getOrNull(1) }
             val known = ControlsRoute.entries.firstOrNull { it.name == route } ?: return null
             if (sectionOf(known) == null) return null
-            return RecentChange(known, SettingsPartId.of(part))
+            return when (value) {
+                "BUTTONS|BUTTONS_PANEL" -> RecentChange(ControlsRoute.NAV_BAR, SettingsPartId.NAV_BAR_ASSIGNMENTS)
+                "BUTTONS|BUTTONS_DOCK" -> RecentChange(ControlsRoute.QUICK_ACTIONS, null)
+                else -> RecentChange(known, SettingsPartId.of(part)?.takeIf { it.section.route == known })
+            }
         }
     }
 }
