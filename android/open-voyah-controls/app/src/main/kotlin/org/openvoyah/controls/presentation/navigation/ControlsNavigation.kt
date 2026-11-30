@@ -27,6 +27,12 @@ internal enum class ControlsRoute {
 
 internal enum class RouteDirection { FORWARD, BACK, REPLACE }
 
+internal data class VoiceCatalogVisit(val id: Long, val target: VoiceCatalogLink)
+
+internal data class ControlsDestination(val route: ControlsRoute, val catalog: VoiceCatalogVisit? = null) {
+    val key: String get() = catalog?.let { "${route.name}:${it.id}" } ?: route.name
+}
+
 /**
  * Counts the pages opened in this process, so a rebuilt host can tell a new page from one it redraws. It is left
  * out of equality on purpose: two states that show the same page are the same state whenever they arrived.
@@ -38,7 +44,7 @@ internal class RouteArrival(val number: Long) {
 }
 
 internal data class ControlsNavigationState(
-    val stack: List<ControlsRoute>,
+    val destinations: List<ControlsDestination>,
     val entry: Long,
     val direction: RouteDirection = RouteDirection.REPLACE,
     val entryDesktop: AppGridDesktop? = null,
@@ -47,12 +53,13 @@ internal data class ControlsNavigationState(
     val driverMemoryGuide: SeatMemoryPrompt.Factory? = null,
     val seatMemoryVisit: Any? = null,
     val arrival: RouteArrival = RouteArrival(0),
-    // The group or command opened by a search result or a contextual link. Every request counts up,
-    // so asking for the same Settings group again scrolls to it again.
+    // Every settings focus request counts up, including repeated requests for the same group.
     val focus: String? = null,
     val focusRequest: Long = 0,
 ) {
-    val route: ControlsRoute get() = stack.last()
+    val destination: ControlsDestination get() = destinations.last()
+    val route: ControlsRoute get() = destination.route
+    val stack: List<ControlsRoute> get() = destinations.map(ControlsDestination::route)
 }
 
 /** One normal task, with explicit entry routes for button assignments and screen navigation. */
@@ -89,11 +96,11 @@ internal object ControlsNavigation {
 }
 
 internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) : ViewModel() {
+    private var lastCatalogId = saved.get<Long>("lastCatalogId") ?: 0L
     private val current = MutableStateFlow(ControlsNavigationState(
         restore(saved.get<ArrayList<String>>("routes")), saved.get<Long>("entries") ?: 0L,
         entryDesktop = AppGridDesktop.entries.firstOrNull { it.storedValue == saved.get<String>("entryDesktop") },
         temporaryPalette = AppPalette.entries.firstOrNull { it.preferenceId == saved.get<String>("temporaryPalette") },
-        focus = saved.get<String>("voiceCatalogFocus"),
     ))
     val state = current.asStateFlow()
     val temporaryPalette = state.map { it.temporaryPalette }.distinctUntilChanged()
@@ -101,8 +108,8 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
     fun enter(route: ControlsRoute, seatSlot: SeatMemorySlot? = null) {
         val previous = current.value
         if (route == ControlsRoute.SEAT_MEMORY && seatSlot != null) {
-            val stack = previous.stack.filterNot { it == route } + route
-            publish(ControlsNavigationState(stack, previous.entry + 1, temporaryPalette = previous.temporaryPalette,
+            val destinations = previous.destinations.filterNot { it.route == route } + ControlsDestination(route)
+            publish(ControlsNavigationState(destinations, previous.entry + 1, temporaryPalette = previous.temporaryPalette,
                 driverMemoryGuide = SeatMemoryPrompt.Factory(seatSlot, SeatMemoryAction.RESTORE)))
         } else {
             replace(route, null, previous.temporaryPalette)
@@ -152,8 +159,10 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
 
     private fun replace(route: ControlsRoute, desktop: AppGridDesktop?, palette: AppPalette?) {
         val previous = current.value
-        val stack = if (route == ControlsRoute.APPS) listOf(route) else listOf(ControlsRoute.APPS, route)
-        publish(ControlsNavigationState(stack, previous.entry + 1, entryDesktop = desktop, temporaryPalette = palette))
+        val root = ControlsDestination(ControlsRoute.APPS)
+        val target = if (route == ControlsRoute.VOICE_CATALOG) newCatalog(VoiceCatalogLink.ALL) else ControlsDestination(route)
+        val destinations = if (route == ControlsRoute.APPS) listOf(root) else listOf(root, target)
+        publish(ControlsNavigationState(destinations, previous.entry + 1, entryDesktop = desktop, temporaryPalette = palette))
     }
 
     fun open(route: ControlsRoute) = openRoute(route, current.value.temporaryPalette)
@@ -161,9 +170,26 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
     /** Opens a Settings section at one of its parts, as a search result does. */
     fun open(route: ControlsRoute, focus: String?) = openRoute(route, current.value.temporaryPalette, focus)
 
-    fun openVoiceCatalog(target: VoiceCatalogLink) = open(ControlsRoute.VOICE_CATALOG, target.name)
+    fun openVoiceCatalog(target: VoiceCatalogLink) = openCatalog(target, current.value.temporaryPalette)
+
+    private fun newCatalog(target: VoiceCatalogLink) =
+        ControlsDestination(ControlsRoute.VOICE_CATALOG, VoiceCatalogVisit(++lastCatalogId, target))
+
+    private fun openCatalog(target: VoiceCatalogLink, palette: AppPalette?) {
+        val previous = current.value
+        if (previous.destination.catalog?.target == target) {
+            if (palette != previous.temporaryPalette) publish(previous.copy(temporaryPalette = palette))
+            return
+        }
+        publish(previous.copy(destinations = previous.destinations + newCatalog(target), direction = RouteDirection.FORWARD,
+            temporaryPalette = palette, driverMemoryGuide = null, focus = null))
+    }
 
     private fun openRoute(route: ControlsRoute, palette: AppPalette?, focus: String? = null) {
+        if (route == ControlsRoute.VOICE_CATALOG) {
+            openCatalog(VoiceCatalogLink.ALL, palette)
+            return
+        }
         val previous = current.value
         if (route == previous.route) {
             if (palette != previous.temporaryPalette || focus != null) {
@@ -172,17 +198,18 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
             }
             return
         }
-        val existing = previous.stack.indexOf(route)
-        val stack = if (existing >= 0) previous.stack.take(existing + 1) else previous.stack + route
+        val existing = previous.destinations.indexOfFirst { it.route == route }
+        val destinations = if (existing >= 0) previous.destinations.take(existing + 1)
+            else previous.destinations + ControlsDestination(route)
         val direction = if (existing >= 0) RouteDirection.BACK else RouteDirection.FORWARD
-        publish(previous.copy(stack = stack, direction = direction, temporaryPalette = palette, driverMemoryGuide = null,
+        publish(previous.copy(destinations = destinations, direction = direction, temporaryPalette = palette, driverMemoryGuide = null,
             focus = focus, focusRequest = previous.focusRequest + if (focus != null) 1 else 0))
     }
 
     fun back() {
         val previous = current.value
-        if (previous.stack.size > 1) {
-            publish(previous.copy(stack = previous.stack.dropLast(1), direction = RouteDirection.BACK, driverMemoryGuide = null,
+        if (previous.destinations.size > 1) {
+            publish(previous.copy(destinations = previous.destinations.dropLast(1), direction = RouteDirection.BACK, driverMemoryGuide = null,
                 focus = null))
         }
     }
@@ -194,19 +221,33 @@ internal class ControlsNavigationViewModel(private val saved: SavedStateHandle) 
             previous.route == state.route && previous.entry == state.entry -> previous.seatMemoryVisit
             else -> Any()
         }
-        saved["routes"] = ArrayList(state.stack.map { it.name })
+        saved["routes"] = ArrayList(state.destinations.map { destination ->
+            destination.catalog?.let { "${destination.route.name}|${it.id}|${it.target.name}" } ?: destination.route.name
+        })
         saved["entries"] = state.entry
         saved["entryDesktop"] = state.entryDesktop?.storedValue
         saved["temporaryPalette"] = state.temporaryPalette?.preferenceId
-        saved["voiceCatalogFocus"] = state.focus.takeIf { state.route == ControlsRoute.VOICE_CATALOG }
-        val opened = state.route != previous.route || state.entry != previous.entry
+        saved["lastCatalogId"] = lastCatalogId
+        val opened = state.destination != previous.destination || state.entry != previous.entry
         current.value = state.copy(seatMemoryVisit = visit,
             arrival = if (opened) RouteArrival(previous.arrival.number + 1) else previous.arrival)
     }
 
-    private fun restore(names: List<String>?): List<ControlsRoute> {
-        val routes = names?.mapNotNull { name -> ControlsRoute.entries.firstOrNull { it.name == name } }
-            ?.distinct().orEmpty()
-        return if (routes.firstOrNull() == ControlsRoute.APPS) routes else listOf(ControlsRoute.APPS)
+    private fun restore(names: List<String>?): List<ControlsDestination> {
+        val destinations = names.orEmpty().mapNotNull { savedRoute ->
+            val fields = savedRoute.split('|', limit = 3)
+            val route = ControlsRoute.entries.firstOrNull { it.name == fields[0] } ?: return@mapNotNull null
+            if (route != ControlsRoute.VOICE_CATALOG) return@mapNotNull ControlsDestination(route)
+            val targetName = if (fields.size == 1) saved.get<String>("voiceCatalogFocus") else fields.getOrNull(2)
+            val target = VoiceCatalogLink.entries.firstOrNull { it.name == targetName } ?: VoiceCatalogLink.ALL
+            val id = fields.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 }
+            if (id == null) newCatalog(target)
+            else {
+                lastCatalogId = maxOf(lastCatalogId, id)
+                ControlsDestination(route, VoiceCatalogVisit(id, target))
+            }
+        }.distinctBy(ControlsDestination::key)
+        val root = ControlsDestination(ControlsRoute.APPS)
+        return if (destinations.firstOrNull() == root) destinations else listOf(root)
     }
 }

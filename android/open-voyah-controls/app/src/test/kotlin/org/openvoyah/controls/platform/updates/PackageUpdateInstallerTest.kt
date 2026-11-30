@@ -1,5 +1,6 @@
 package org.openvoyah.controls.platform.updates
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -7,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.openvoyah.controls.core.updates.ApkUpdatePolicy
@@ -31,13 +33,67 @@ class PackageUpdateInstallerTest {
         assertEquals(1, h.sessions.commits)
     }
 
-    @Test fun deniedInstallPermissionDoesNotPauseOrCreateAReceipt() = runBlocking {
+    @Test fun revocationAfterPermissionCheckPreventsPreparation() = runBlocking {
         val h = Harness()
+        assertTrue(h.installer.hasInstallPermission())
         h.sessions.allowed = false
         val result = h.installer.prepare(h.update) as UpdatePreparation.Blocked
         assertEquals(UpdateProblem.INSTALL_PERMISSION, result.problem)
         assertNull(h.journal.receipt)
         assertTrue(h.events.isEmpty())
+    }
+
+    @Test fun revocationAfterPreparationPreventsCommitAndReleasesTheReceipt() = runBlocking {
+        val h = Harness()
+        val prepared = h.prepare()
+        h.sessions.allowed = false
+        h.installer.commit(prepared)
+        assertFalse(h.events.contains("create"))
+        assertEquals(0, h.sessions.commits)
+        assertNull(h.journal.receipt)
+        assertNull(h.gate.pending)
+        assertEquals(UpdateInstallPhase.FAILED, h.installer.state.value.phase)
+        assertEquals(UpdateProblem.INSTALL_PERMISSION, h.installer.state.value.problem)
+    }
+
+    @Test fun cancellationDuringRuntimePauseCleansUpOnceTheStopHasBeenVerified() = runBlocking {
+        val h = Harness()
+        val pauseStarted = CompletableDeferred<Unit>()
+        val finishPause = CompletableDeferred<Unit>()
+        h.gate.afterPause = {
+            pauseStarted.complete(Unit)
+            finishPause.await()
+        }
+        val preparing = launch { h.installer.prepare(h.update) }
+        try {
+            withTimeout(3_000) { pauseStarted.await() }
+            assertNotNull(h.gate.pending)
+            assertEquals(UpdateReceiptStep.PREPARING, h.journal.receipt?.step)
+            preparing.cancel()
+        } finally {
+            finishPause.complete(Unit)
+        }
+        withTimeout(3_000) { preparing.join() }
+        assertNull(h.journal.receipt)
+        assertNull(h.gate.pending)
+        assertEquals(UpdateInstallPhase.CANCELLED, h.installer.state.value.phase)
+    }
+
+    @Test fun leavingDuringStagingAbandonsTheSessionBeforeSubmittingToAndroid() = runBlocking {
+        val h = Harness()
+        val prepared = h.prepare()
+        var onRoute = true
+        h.sessions.beforeStageProgress = { onRoute = false }
+        val committing = launch { h.installer.commit(prepared) { onRoute } }
+        withTimeout(3_000) { committing.join() }
+        assertTrue(committing.isCancelled)
+        assertEquals(0, h.sessions.commits)
+        assertTrue(h.events.indexOf("stage") in 0 until h.events.indexOf("abandon"))
+        assertFalse(h.events.contains("write:ATTEMPTED"))
+        assertNull(h.sessions.session)
+        assertNull(h.journal.receipt)
+        assertNull(h.gate.pending)
+        assertEquals(UpdateInstallPhase.CANCELLED, h.installer.state.value.phase)
     }
 
     @Test fun failedRuntimePauseRetainsItsReceiptUntilExplicitDiscard() = runBlocking {
@@ -338,11 +394,13 @@ class PackageUpdateInstallerTest {
         var pending: String? = null
         var failPause = false
         var failFinish = false
+        var afterPause: suspend () -> Unit = {}
         override suspend fun pause(token: String) {
             assertEquals(token, journal.receipt?.token)
             pending = token
             events += "pause"
             if (failPause) throw UpdateException(UpdateProblem.DEVICE_PREPARATION)
+            afterPause()
         }
         override suspend fun finish(token: String) {
             assertEquals(token, journal.receipt?.token)
@@ -363,6 +421,7 @@ class PackageUpdateInstallerTest {
         var commits = 0
         var abandons = 0
         var stageProblem: UpdateProblem? = null
+        var beforeStageProgress: () -> Unit = {}
         var proof = InstalledUpdateProof.DIFFERENT
         override fun canInstall() = allowed
         override fun sourceIdentity(file: File) = fileIdentity
@@ -376,6 +435,7 @@ class PackageUpdateInstallerTest {
         override suspend fun stage(sessionId: Int, target: UpdateInstallTarget, progress: (Float) -> Unit) {
             events += "stage"
             stageProblem?.let { throw UpdateException(it) }
+            beforeStageProgress()
             progress(1f)
         }
         override fun commit(sessionId: Int, token: String) {

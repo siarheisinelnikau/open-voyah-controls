@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,6 +26,7 @@ import org.openvoyah.controls.presentation.theme.CockpitAction
 import org.openvoyah.controls.presentation.theme.CockpitBackdrop
 import org.openvoyah.controls.presentation.theme.CockpitChoice
 import org.openvoyah.controls.presentation.theme.CockpitDetail
+import org.openvoyah.controls.presentation.theme.CockpitFeedback
 import org.openvoyah.controls.presentation.theme.CockpitHeading
 import org.openvoyah.controls.presentation.theme.LocalCockpitLayout
 
@@ -50,6 +52,8 @@ internal fun LinkedVoiceCatalog(
     link: VoiceCatalogLink,
     catalog: VoiceCatalog,
     assignments: Set<String>,
+    status: String?,
+    busy: Boolean,
     openCommand: (VoiceCatalog.Command) -> Unit,
     configure: (VoiceCatalog.Command) -> Unit,
     back: () -> Unit,
@@ -59,16 +63,17 @@ internal fun LinkedVoiceCatalog(
     if (command != null) {
         val guide = describeVoiceCommand(command, command.id() in assignments)
         CockpitDetail(title, UiText.get(guide.category.title), back) {
+            CockpitFeedback(status)
             VoiceCommandContent(guide)
             if (guide.canAssignApp) {
-                CockpitAction(UiText.get(R.string.ui_188), { configure(command) }, guideId = R.string.ui_188)
+                CockpitAction(UiText.get(R.string.ui_188), { configure(command) }, enabled = !busy, guideId = R.string.ui_188)
             }
         }
         return
     }
 
-    var search by remember(link) { mutableStateOf("") }
-    var category by remember(link) { mutableStateOf(link.category) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf(link.category) }
     val language = UiText.language()
     val guides = remember(catalog, assignments, language) {
         catalog.all().map { describeVoiceCommand(it, it.id() in assignments) }
@@ -86,6 +91,7 @@ internal fun LinkedVoiceCatalog(
             verticalArrangement = Arrangement.spacedBy(layout.spacing(8.dp)),
         ) {
             CockpitHeading(title, back = back)
+            CockpitFeedback(status)
             VoiceCatalogFilters(search, { search = it }, categories, selected, compact = true) { category = it }
             key(link, search, selected) {
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {

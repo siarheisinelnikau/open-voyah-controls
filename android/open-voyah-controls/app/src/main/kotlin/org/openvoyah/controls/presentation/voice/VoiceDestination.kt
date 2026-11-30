@@ -211,13 +211,13 @@ internal fun VoiceDestination(back: () -> Unit, tryVoice: () -> Unit, catalogLin
     val openCommand: (VoiceCatalog.Command) -> Unit = { command ->
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) actions.showCommand(command)
     }
+    val status = state.message?.let { (it.resource?.let(::voiceText).orEmpty() + it.detail.orEmpty()) }
     if (catalogLink != null) {
-        LinkedVoiceCatalog(catalogLink, config.catalog, config.assigned, openCommand, configure = { command ->
+        LinkedVoiceCatalog(catalogLink, config.catalog, config.assigned, status, state.busy, openCommand, configure = { command ->
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !settings.state.value.busy) actions.chooseApp(command)
         }, back = back)
         return
     }
-    val status = state.message?.let { (it.resource?.let(::voiceText).orEmpty() + it.detail.orEmpty()) }
     VoiceSettingsScreen(config.catalog, config.language,
         RecognitionEngine.effective(config.engine, config.language, SpeechModels.zipformerSupported(), engineFailures.keys),
         config.vehicleCommandsReviewed, config.assigned, status,

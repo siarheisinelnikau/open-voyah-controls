@@ -171,7 +171,7 @@ class VehicleWorkflowsTest : InstrumentationTestCase() {
             // Inside the section the editor closes with its own button; Back belongs to the section.
             scrollTo(label(R.string.ui_172), backwards = true)
             click(label(R.string.ui_172))
-            awaitText(label(R.string.seasonal_climate_summer))
+            scrollTo(label(R.string.seasonal_climate_summer), backwards = true)
             scrollTo(label(R.string.seasonal_climate_enabled))
             click(label(R.string.seasonal_climate_enabled))
             await("The summer scenario toggle did not persist") {

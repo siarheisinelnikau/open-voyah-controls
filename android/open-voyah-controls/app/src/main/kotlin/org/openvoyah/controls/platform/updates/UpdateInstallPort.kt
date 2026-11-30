@@ -35,8 +35,10 @@ internal sealed interface UpdatePreparation {
  */
 internal interface UpdateInstallPort {
     val state: StateFlow<UpdateInstallState>
+    suspend fun hasInstallPermission(): Boolean
     suspend fun prepare(update: VerifiedUpdate): UpdatePreparation
-    suspend fun commit(prepared: PreparedUpdateInstall)
+    /** The caller's route is checked on the IO dispatcher until the submission is journaled. */
+    suspend fun commit(prepared: PreparedUpdateInstall, stillOnRoute: () -> Boolean = { true })
     suspend fun cancel(prepared: PreparedUpdateInstall)
     suspend fun discardInterrupted()
     suspend fun recover()

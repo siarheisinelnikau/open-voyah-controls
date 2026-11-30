@@ -1,6 +1,7 @@
 package org.openvoyah.controls.presentation.home
 
 import android.view.KeyEvent
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +38,7 @@ interface HomeActions {
     fun editBinding(id: String)
 }
 
-@Immutable internal data class PanelRow(val slot: String, val title: String, val action: String)
+@Immutable internal data class PanelRow(val slot: String, @StringRes val title: Int, val action: String)
 @Immutable internal data class BindingRow(val id: String, val title: String, val device: String, val actions: String)
 @Immutable internal data class SteeringRow(val slot: String, val title: String, val action: String)
 @Immutable internal data class HomeNotice(val id: Long, val title: String, val message: String)
@@ -263,7 +264,7 @@ internal class HomeControlsViewModel(
                 else -> titles[PanelSlots.PANEL.indexOf(slot)]
             }
             val action = settings.panelActions[slot] ?: Action.NONE
-            PanelRow(slot, UiText.get(title), if (action.isAssigned) homeActionLabel(action) else UiText.get(R.string.ui_71))
+            PanelRow(slot, title, if (action.isAssigned) homeActionLabel(action) else UiText.get(R.string.ui_71))
         }
         val bindings = settings.bindings.map { binding ->
             BindingRow(binding.id, binding.label + if (binding.enabled) "" else UiText.get(R.string.ui_47),

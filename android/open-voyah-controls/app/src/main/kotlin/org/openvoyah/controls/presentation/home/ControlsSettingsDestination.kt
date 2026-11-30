@@ -41,6 +41,7 @@ import org.openvoyah.controls.presentation.maintenance.FirmwarePart
 import org.openvoyah.controls.presentation.settings.DuckingSettings
 import org.openvoyah.controls.presentation.settings.MediaAccessSettings
 import org.openvoyah.controls.presentation.settings.SettingsHub
+import org.openvoyah.controls.presentation.settings.SettingsSearchCapabilities
 import org.openvoyah.controls.presentation.settings.SettingsPartId
 import org.openvoyah.controls.presentation.settings.SettingsSection
 import org.openvoyah.controls.presentation.settings.SettingsSectionPage
@@ -70,6 +71,7 @@ internal fun ControlsSettingsDestination(
     back: () -> Unit,
     open: (ControlsRoute) -> Unit,
     openPart: (ControlsRoute, String?) -> Unit,
+    openVoiceCatalog: (VoiceCatalogLink) -> Unit,
     appearance: AppearanceViewModel,
     onPaletteSelected: () -> Unit,
     vehicleReport: () -> Unit,
@@ -131,7 +133,7 @@ internal fun ControlsSettingsDestination(
         coordinator.open(part.section.route) { openPart(it, part.name) }
     }
     val openVoice: (VoiceCatalogLink) -> Unit = { link ->
-        coordinator.open(ControlsRoute.VOICE_CATALOG) { openPart(it, link.name) }
+        coordinator.open(ControlsRoute.VOICE_CATALOG) { openVoiceCatalog(link) }
     }
     val updateRow: @Composable () -> Unit = {
         CockpitReveal(candidate != null) {
@@ -145,7 +147,13 @@ internal fun ControlsSettingsDestination(
     if (section == null) {
         CockpitDetail(UiText.get(R.string.cockpit_settings), null, back) {
             updateRow()
-            SettingsHub { target, part -> coordinator.open(target) { openPart(it, part) } }
+            SettingsHub(SettingsSearchCapabilities(
+                factoryHomeCards = !state.available || state.navigatorHomeCardSupported,
+                homeCardActivity = !state.available || state.homeCardActivitySupported,
+                driverNavigator = !state.available || state.driverNavigatorSupported,
+                passengerWorkspace = PassengerWorkspaceLauncher.supported(),
+                navBarTitles = state.panels.map(PanelRow::title),
+            )) { target, part -> coordinator.open(target) { openPart(it, part) } }
         }
         return
     }

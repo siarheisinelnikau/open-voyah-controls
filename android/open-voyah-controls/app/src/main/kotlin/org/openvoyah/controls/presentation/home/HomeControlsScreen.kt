@@ -86,8 +86,12 @@ internal fun HomeFactoryNavigation(state: HomeControlsState, actions: HomeAction
 
 @Composable
 internal fun HomeFactoryCards(state: HomeControlsState, actions: HomeActions, openVoice: (VoiceCatalogLink) -> Unit) {
-    if (!state.available || !state.navigatorHomeCardSupported) return
     CockpitSection(UiText.get(R.string.settings_part_factory_home), CockpitIcon.HOME, UiText.get(R.string.settings_factory_home_summary)) {
+        if (unavailable(state)) return@CockpitSection
+        if (!state.navigatorHomeCardSupported) {
+            CockpitFeedback(UiText.get(R.string.settings_factory_home_unsupported))
+            return@CockpitSection
+        }
         CockpitSwitch(R.string.home_weather_card, state.weatherCard, change = actions::weatherCard)
         if (state.weatherCard) {
             CockpitTextField(state.weatherCity, actions::weatherCity,
@@ -119,8 +123,9 @@ internal fun HomeDriverMedia(
 internal fun HomeDriverNavigation(
     state: HomeControlsState, actions: HomeActions, navigationFeed: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit,
 ) {
-    if (!state.available) return
     CockpitSection(UiText.get(R.string.settings_part_driver_navigation), CockpitIcon.DISPLAY) {
+        if (unavailable(state)) return@CockpitSection
+        if (!state.driverMediaHasPin) CockpitFeedback(UiText.get(R.string.driver_media_missing_pin), error = true)
         CockpitSwitch(R.string.driver_navigation_card, state.driverNavigationCard, change = actions::driverNavigationCard)
         Text(UiText.get(R.string.driver_navigation_description), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -153,7 +158,7 @@ internal fun HomeNavBar(state: HomeControlsState, actions: HomeActions, openVoic
         CockpitFeedback(state.health)
         CockpitSwitch(R.string.ui_69, state.panelEnabled, change = actions::panelEnabled)
         state.panels.forEach { row -> key(row.slot) {
-            CockpitChoice(row.title, row.action, guideId = R.string.ui_67) { actions.choosePanel(row.slot) }
+            CockpitChoice(UiText.get(row.title), row.action, guideId = R.string.ui_67) { actions.choosePanel(row.slot) }
         } }
         if (state.panels.any { it.slot == "navbar01" }) {
             VoiceCatalogAction(VoiceCatalogLink.NAVIGATION, R.string.voice_guide_group_navigation_summary, openVoice)

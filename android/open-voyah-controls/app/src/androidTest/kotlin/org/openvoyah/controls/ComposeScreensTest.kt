@@ -204,7 +204,11 @@ class ComposeScreensTest : InstrumentationTestCase() {
             if (route == ControlsRoute.VOICE) awaitText(UiText.get(R.string.ui_34), 10_000)
             if (route == ControlsRoute.DISPLAY) {
                 val deadline = SystemClock.uptimeMillis() + 8_000
-                fun ready() = nodes().any { it.text?.toString()?.matches(Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")) == true }
+                val previewDetails = UiText.get(R.string.display_preview_details)
+                scrollTo(previewDetails)
+                fun ready() = nodes().any {
+                    it.isVisibleToUser && it.text?.toString()?.matches(Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")) == true
+                }
                 while (!ready() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
                 assertTrue("The virtual display did not become ready", ready())
             }
@@ -221,8 +225,8 @@ class ComposeScreensTest : InstrumentationTestCase() {
         assertTrue("The first-run check must show its root step row",
             nodes().any { it.isVisibleToUser && it.text?.toString()?.contains(rootRow) == true })
         assertTrue("A skipped step must say why", nodes().any { it.text?.toString()?.contains(UiText.get(R.string.setup_note_not_reached)) == true })
-        awaitText(UiText.get(R.string.setup_retry))
-        awaitText(UiText.get(R.string.setup_copy_details))
+        scrollTo(UiText.get(R.string.setup_retry))
+        scrollTo(UiText.get(R.string.setup_copy_details))
         capture("setup")
         instrumentation.runOnMainSync { setup.finish() }
         assertEquals("The ordinary app must not hold the privileged external-entry permission",

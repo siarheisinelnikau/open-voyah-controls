@@ -60,6 +60,8 @@ internal class PackageUpdateInstaller(
     @Volatile private var activeSession: Int? = null
     private var preparedCapability: Prepared? = null
 
+    override suspend fun hasInstallPermission(): Boolean = withContext(io) { sessions.canInstall() }
+
     override suspend fun prepare(update: VerifiedUpdate): UpdatePreparation {
         var handoff: Prepared? = null
         try { return withContext(io) {
@@ -84,15 +86,21 @@ internal class PackageUpdateInstaller(
                 mutable.value = UpdateInstallState(UpdateInstallPhase.PREPARING)
                 val fresh = fresh(update)
                 val target = target(fresh, sessions.sourceIdentity(fresh.file))
-                receipt = UpdateInstallReceipt(newToken(), target)
-                journal.write(receipt)
-                runtime.pause(receipt.token)
-                paused = true
                 coroutineContext.ensureActive()
-                receipt = receipt.copy(step = UpdateReceiptStep.PREPARED)
-                journal.write(receipt)
+                val pendingPreparation = UpdateInstallReceipt(newToken(), target)
+                // Settle the pause so cancellation can distinguish a verified stop from a failed one.
+                withContext(NonCancellable) {
+                    receipt = pendingPreparation
+                    journal.write(pendingPreparation)
+                    runtime.pause(pendingPreparation.token)
+                    paused = true
+                }
+                coroutineContext.ensureActive()
+                val readyReceipt = pendingPreparation.copy(step = UpdateReceiptStep.PREPARED)
+                receipt = readyReceipt
+                journal.write(readyReceipt)
                 mutable.value = UpdateInstallState(UpdateInstallPhase.PREPARING, progress = 1f)
-                val capability = Prepared(this@PackageUpdateInstaller, receipt.token, fresh)
+                val capability = Prepared(this@PackageUpdateInstaller, readyReceipt.token, fresh)
                 preparedCapability = capability
                 handoff = capability
                 UpdatePreparation.Ready(capability)
@@ -126,9 +134,12 @@ internal class PackageUpdateInstaller(
         }
     }
 
-    override suspend fun commit(prepared: PreparedUpdateInstall) {
+    override suspend fun commit(prepared: PreparedUpdateInstall, stillOnRoute: () -> Boolean) {
         val capability = prepared as? Prepared ?: return
         if (capability.owner !== this) return
+        fun ensureRouteCurrent() {
+            if (!stillOnRoute()) throw CancellationException("Updates route closed")
+        }
         var gateUncertain = false
         try { withContext(io) {
         operation.withLock {
@@ -136,6 +147,7 @@ internal class PackageUpdateInstaller(
             var current = readReceipt() ?: return@withLock
             if (current.token != capability.token || current.step != UpdateReceiptStep.PREPARED || current.attempted) return@withLock
             try {
+                ensureRouteCurrent()
                 val expected = checkNotNull(current.target)
                 val fresh = fresh(capability.update)
                 if (target(fresh, sessions.sourceIdentity(fresh.file)) != expected) throw UpdateException(UpdateProblem.SIZE_OR_DIGEST)
@@ -145,6 +157,7 @@ internal class PackageUpdateInstaller(
                 runtime.pause(current.token)
                 gateUncertain = false
                 coroutineContext.ensureActive()
+                ensureRouteCurrent()
                 val id = sessions.create(expected)
                 activeSession = id
                 current = current.copy(step = UpdateReceiptStep.STAGING, sessionId = id)
@@ -155,10 +168,13 @@ internal class PackageUpdateInstaller(
                 }
                 mutable.value = UpdateInstallState(UpdateInstallPhase.STAGING, progress = 0f)
                 sessions.stage(id, expected) { progress ->
+                    ensureRouteCurrent()
                     mutable.value = UpdateInstallState(UpdateInstallPhase.STAGING, progress.coerceIn(0f, 1f))
                 }
                 coroutineContext.ensureActive()
                 if (!sessions.originalInstalled(expected)) throw UpdateException(UpdateProblem.VERSION)
+                coroutineContext.ensureActive()
+                ensureRouteCurrent()
                 current = current.copy(step = UpdateReceiptStep.ATTEMPTED, attempted = true)
                 // This synchronous durable write precedes the first Android commit call.
                 journal.write(current)

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_language_save_failed">Интерфейс тілін сақтау мүмкін болмады. Қайталап көріңіз.</string>
     <string name="settings_section_home">Басты экран және карточкалар</string>
     <string name="settings_section_home_summary">Қолданбалар торы, жұмыс үстелдері және зауыттық карточкалар</string>
     <string name="settings_section_windows">Терезелер және дисплейлер</string>

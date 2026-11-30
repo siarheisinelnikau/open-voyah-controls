@@ -91,14 +91,41 @@ internal fun settingsPart(id: SettingsPartId, content: @Composable androidx.comp
  * the part of a section page. The labels are the ones the setting carries on screen.
  */
 internal data class SettingsEntry(val title: Int, val section: SettingsSection, val part: SettingsPartId? = null,
-                                  val route: ControlsRoute = section.route)
+                                  val route: ControlsRoute = section.route, val alias: Int? = null)
+
+internal data class SettingsSearchCapabilities(
+    val factoryHomeCards: Boolean = true,
+    val homeCardActivity: Boolean = true,
+    val driverNavigator: Boolean = true,
+    val passengerWorkspace: Boolean = true,
+    val navBarTitles: List<Int> = emptyList(),
+) {
+    fun shows(entry: SettingsEntry): Boolean = when (entry.part) {
+        SettingsPartId.HOME_FACTORY -> factoryHomeCards
+        SettingsPartId.HOME_FACTORY_NAVIGATION -> factoryHomeCards &&
+            (homeCardActivity || entry.title !in HOME_ACTIVITY_TITLES)
+        SettingsPartId.DRIVER_NAVIGATION -> driverNavigator || entry.title !in DRIVER_NAVIGATOR_TITLES
+        SettingsPartId.WINDOWS_PASSENGER -> passengerWorkspace || entry.title == SettingsPartId.WINDOWS_PASSENGER.title
+        else -> true
+    }
+}
+
+private val HOME_ACTIVITY_TITLES = setOf(R.string.home_card_activity, R.string.home_card_activity_dpi)
+private val DRIVER_NAVIGATOR_TITLES = setOf(R.string.driver_navigator_open, R.string.driver_navigator_close)
 
 private fun entries(part: SettingsPartId, vararg titles: Int) = titles.map { SettingsEntry(it, part.section, part) }
 private fun page(section: SettingsSection, route: ControlsRoute, vararg titles: Int) =
     titles.map { SettingsEntry(it, section, null, route) }
 
 internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
-    addAll(SettingsSection.entries.map { SettingsEntry(it.title, it) })
+    addAll(SettingsSection.entries.map { section ->
+        val alias = when (section) {
+            SettingsSection.NAV_BAR -> R.string.settings_part_panel
+            SettingsSection.DOCK -> R.string.settings_part_dock
+            else -> null
+        }
+        SettingsEntry(section.title, section, alias = alias)
+    })
     addAll(entries(SettingsPartId.HOME_GRID, R.string.apps_grid_tile_size, R.string.apps_grid_columns, R.string.apps_grid_icon_style,
         R.string.apps_grid_show_labels, R.string.apps_grid_sort_order, R.string.apps_grid_shortcuts, R.string.apps_grid_hidden_apps,
         R.string.apps_grid_show_search_field, R.string.apps_grid_hide_by_default))
@@ -128,8 +155,7 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
         R.string.display_preview_show_navigation, R.string.display_preview_show_media, R.string.display_preview_media_source,
         R.string.display_preview_show_playback_progress, R.string.display_preview_show_album_artwork,
         R.string.display_preview_show_transport_controls))
-    addAll(entries(SettingsPartId.NAV_BAR_ASSIGNMENTS, R.string.ui_69, R.string.ui_67, R.string.panel_main_home,
-        R.string.panel_main_apps, R.string.panel_passenger_home, R.string.panel_passenger_apps))
+    addAll(entries(SettingsPartId.NAV_BAR_ASSIGNMENTS, R.string.ui_69, R.string.ui_67))
     addAll(entries(SettingsPartId.BUTTONS_STEERING, R.string.oem_steering))
     addAll(entries(SettingsPartId.BUTTONS_HARDWARE, R.string.ui_43, R.string.ui_44, R.string.ui_53, R.string.ui_54, R.string.ui_55,
         R.string.ui_62, R.string.button_service_enable))
@@ -186,7 +212,11 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
 }
 
 /** Settings whose labels contain every word of [query]. Section titles are searchable entries of their own. */
-internal fun searchSettings(query: String, label: (Int) -> String = UiText::get): List<SettingsEntry> {
+internal fun searchSettings(
+    query: String,
+    label: (Int) -> String = UiText::get,
+    capabilities: SettingsSearchCapabilities = SettingsSearchCapabilities(),
+): List<SettingsEntry> {
     fun normalize(text: String) = text.lowercase(Locale.ROOT).replace('ё', 'е')
     val words = normalize(query).trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     if (words.isEmpty()) return emptyList()
@@ -194,15 +224,18 @@ internal fun searchSettings(query: String, label: (Int) -> String = UiText::get)
     fun matches(text: String): Boolean = normalize(text).let { value -> words.all(value::contains) }
 
     // A matching group entry already takes the user to that group. Keep separately matching setting labels.
-    val shownGroups = SETTINGS_INDEX.filter { it.title == it.part?.title && matches(label(it.title)) }
+    val index = SETTINGS_INDEX.filter(capabilities::shows) +
+        entries(SettingsPartId.NAV_BAR_ASSIGNMENTS, *capabilities.navBarTitles.toIntArray())
+    val shownGroups = index.filter { it.title == it.part?.title && matches(label(it.title)) }
         .mapNotNullTo(mutableSetOf()) { it.part }
     val shownSections = SettingsSection.entries.filterTo(mutableSetOf()) { matches(label(it.title)) }
-    return SETTINGS_INDEX.mapNotNull { entry ->
+    return index.mapNotNull { entry ->
         val title = label(entry.title)
+        val alias = entry.alias?.let(label)
         val context = listOfNotNull(title, entry.part?.let { label(it.title) }, label(entry.section.title)).joinToString(" ")
         val relevance = when {
-            normalize(title) == exactQuery -> 0
-            matches(title) -> 1
+            normalize(title) == exactQuery || alias?.let(::normalize) == exactQuery -> 0
+            matches(title) || alias?.let(::matches) == true -> 1
             entry.part !in shownGroups && entry.section !in shownSections && matches(context) -> 2
             else -> return@mapNotNull null
         }
@@ -252,14 +285,14 @@ internal fun sectionOf(route: ControlsRoute): SettingsSection? = SettingsSection
  * recent change selects.
  */
 @Composable
-internal fun SettingsHub(open: (ControlsRoute, String?) -> Unit) {
+internal fun SettingsHub(capabilities: SettingsSearchCapabilities, open: (ControlsRoute, String?) -> Unit) {
     val layout = LocalCockpitLayout.current
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     val recent = remember(context) { RecentSettings(context).read() }
     CockpitTextField(query, { query = it.take(60) }, UiText.get(R.string.settings_search), Modifier.fillMaxWidth().testTag("settings_search"))
     if (query.isNotBlank()) {
-        val found = searchSettings(query)
+        val found = searchSettings(query, capabilities = capabilities)
         if (found.isEmpty()) {
             Text(UiText.get(R.string.settings_search_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

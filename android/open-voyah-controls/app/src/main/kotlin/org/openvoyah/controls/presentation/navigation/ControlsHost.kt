@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,17 +99,25 @@ internal fun ControlsHost(
     val state by navigation.state.collectAsStateWithLifecycle()
     // A host rebuilt after a language or theme change redraws the page it already showed, without an arrival.
     val shownBefore = remember { if (restored) navigation.state.value.arrival.number else -1L }
+    val previousFocusRequest = remember { if (restored) navigation.state.value.focusRequest else -1L }
     val look by appearance.state.collectAsStateWithLifecycle()
     val dock = quickActionsModel()
     val dockState by dock.state.collectAsStateWithLifecycle()
     val screens = rememberSaveableStateHolder()
+    val catalogKeys = remember { mutableSetOf<String>() }
+    SideEffect {
+        val currentKeys = state.destinations.filter { it.catalog != null }.mapTo(mutableSetOf()) { it.key }
+        catalogKeys.filterNot(currentKeys::contains).forEach(screens::removeState)
+        catalogKeys.clear()
+        catalogKeys.addAll(currentKeys)
+    }
     val focus = LocalFocusManager.current
     val density = LocalDensity.current
     val mirror = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val enterOffset = with(density) { 20.dp.roundToPx() } * mirror
     val exitOffset = with(density) { 9.dp.roundToPx() } * mirror
 
-    LaunchedEffect(state.route) { focus.clearFocus(force = true) }
+    LaunchedEffect(state.destination.key) { focus.clearFocus(force = true) }
     // Settings lists the pages where something was changed last; see RecentSettingsWatcher.
     val recentContext = LocalContext.current.applicationContext
     val recent = remember(recentContext) {
@@ -116,7 +125,7 @@ internal fun ControlsHost(
     }
     DisposableEffect(recent) { onDispose(recent::stop) }
     LaunchedEffect(state.route, state.entry) { recent.arrived() }
-    BackHandler(state.stack.size > 1, onBack = navigation::back)
+    BackHandler(state.destinations.size > 1, onBack = navigation::back)
     val activity = checkNotNull(LocalActivity.current as? ComponentActivity)
     ObserveAdaptiveControlsBrightness(activity)
     KeepHeadlightsObserved(activity)
@@ -142,9 +151,11 @@ internal fun ControlsHost(
             CompositionLocalProvider(LocalCockpitEmbedded provides true) { Page(inner, destination, raw = true) }
         }
         val sectionPage: @Composable () -> Unit = {
-            ControlsSettingsDestination(route, destination.focus, destination.focusRequest,
-                resetSectionScroll = destination.direction != RouteDirection.BACK,
+            val requestedFocus = destination.focus.takeIf { destination.focusRequest > previousFocusRequest }
+            ControlsSettingsDestination(route, requestedFocus, destination.focusRequest,
+                resetSectionScroll = destination.direction != RouteDirection.BACK && destination.arrival.number > shownBefore,
                 back = navigation::back, open = navigation::open, openPart = navigation::open,
+                openVoiceCatalog = navigation::openVoiceCatalog,
                 appearance = appearance, onPaletteSelected = navigation::clearTemporaryPalette,
                 vehicleReport = { showVehicleDiagnostics = true }, embed = embed)
         }
@@ -156,7 +167,7 @@ internal fun ControlsHost(
             ControlsRoute.SOUND, ControlsRoute.APPEARANCE, ControlsRoute.LANGUAGE, ControlsRoute.SYSTEM -> sectionPage()
             ControlsRoute.VOICE -> VoiceDestination(navigation::back, listen)
             ControlsRoute.VOICE_CATALOG -> VoiceDestination(navigation::back, listen,
-                VoiceCatalogLink.entries.firstOrNull { it.name == destination.focus } ?: VoiceCatalogLink.ALL)
+                destination.destination.catalog?.target ?: VoiceCatalogLink.ALL)
             ControlsRoute.DISPLAY -> DisplayDestination(navigation::back, navigation::openVoiceCatalog)
             ControlsRoute.VEHICLE -> if (!raw) {
                 sectionPage()
@@ -195,7 +206,7 @@ internal fun ControlsHost(
                 runRoutine(routine, if (current.route == destination.route && current.entry == destination.entry) current else destination)
             }
             ControlsRoute.CLUSTER -> ClusterDestination(navigation::back)
-            ControlsRoute.UPDATES -> UpdatesDestination(navigation::back)
+            ControlsRoute.UPDATES -> UpdatesDestination(navigation)
             ControlsRoute.DIAGNOSTICS -> DiagnosticsDestination(navigation::back)
             ControlsRoute.KEYBOARD -> KeyboardDestination(navigation::back)
             ControlsRoute.ACTION_PERMISSIONS -> ActionPermissionsDestination(navigation::back)
@@ -211,7 +222,7 @@ internal fun ControlsHost(
         AnimatedContent(
             targetState = state,
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds(),
-            contentKey = { it.route },
+            contentKey = { it.destination.key },
             transitionSpec = {
                 routeTransition(initialState.route, targetState, enterOffset, exitOffset, look.settings?.animateRoutes != false,
                     look.settings?.transitionSpeed ?: RouteTransitionSpeed.STANDARD)
@@ -222,8 +233,8 @@ internal fun ControlsHost(
             // The virtual display hosts a SurfaceView, which a draw-layer fade cannot move on Android 9 and 11.
             val arrives = destination.direction != RouteDirection.BACK && destination.arrival.number > shownBefore &&
                 route !in SURFACE_ROUTES
-            DestinationFrame(active = route == state.route, arrives = arrives) {
-                screens.SaveableStateProvider(route.name) {
+            DestinationFrame(active = destination.destination.key == state.destination.key, arrives = arrives) {
+                screens.SaveableStateProvider(destination.destination.key) {
                     Page(route, destination, raw = false)
                 }
             }

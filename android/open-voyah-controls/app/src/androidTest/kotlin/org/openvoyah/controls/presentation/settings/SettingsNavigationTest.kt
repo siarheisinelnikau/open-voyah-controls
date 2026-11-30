@@ -168,7 +168,7 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         show {
             ControlsTheme {
                 CockpitDetail(UiText.get(R.string.cockpit_settings), null, {}) {
-                    SettingsHub { route, part -> opened = route to part }
+                    SettingsHub(SettingsSearchCapabilities()) { route, part -> opened = route to part }
                 }
             }
         }
@@ -219,9 +219,13 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         await("top-level cluster and home tiles") { text(cluster) != null && text(home) != null }
         val homeBounds = bounds(checkNotNull(text(home)))
         val clusterBounds = bounds(checkNotNull(text(cluster)))
-        val compact = app.resources.displayMetrics.widthPixels < 1000
-        if (compact) assertTrue(clusterBounds.top > homeBounds.bottom)
-        else assertTrue(clusterBounds.left > homeBounds.right && kotlin.math.abs(clusterBounds.top - homeBounds.top) < 8)
+        val stacked = clusterBounds.top > homeBounds.bottom
+        val sideBySide = clusterBounds.left > homeBounds.right &&
+            kotlin.math.abs(clusterBounds.top - homeBounds.top) < 8
+        assertTrue("Catalog entries form a row or a column", stacked || sideBySide)
+        val widthDp = checkNotNull(activity).resources.configuration.screenWidthDp
+        if (widthDp <= 600) assertTrue("Compact viewport uses one column", stacked)
+        if (widthDp >= 1100) assertTrue("Wide viewport uses two columns", sideBySide)
         capture("settings-overview")
 
         val navbar = UiText.get(R.string.settings_section_nav_bar)
@@ -268,7 +272,7 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         val restartNavigator = UiText.get(R.string.voice_effect_restart_navigator)
         await("both navigation commands in the existing catalog") {
             navigation.state.value.route == ControlsRoute.VOICE_CATALOG &&
-                navigation.state.value.focus == VoiceCatalogLink.NAVIGATION.name && text(openNavigator) != null &&
+                navigation.state.value.destination.catalog?.target == VoiceCatalogLink.NAVIGATION && text(openNavigator) != null &&
                 text(restartNavigator) != null && text(UiText.get(R.string.voice_effect_music)) == null
         }
         capture("settings-voice-navigation")
@@ -298,7 +302,8 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         click(voice)
         await("the complete voice catalog") {
             navigation.state.value.route == ControlsRoute.VOICE_CATALOG &&
-                navigation.state.value.focus == null && text(UiText.get(R.string.voice_guide_group_apps)) != null
+                navigation.state.value.destination.catalog?.target == VoiceCatalogLink.ALL &&
+                text(UiText.get(R.string.voice_guide_group_apps)) != null
         }
         click(UiText.get(R.string.cockpit_back))
         await("the query after Back") {
@@ -312,13 +317,58 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         scrollUntil(split)
         click(split)
         await("the exact Split command") {
-            navigation.state.value.focus == VoiceCatalogLink.SPLIT.name &&
+            navigation.state.value.destination.catalog?.target == VoiceCatalogLink.SPLIT &&
                 text(UiText.get(R.string.voice_effect_split)) != null && text(UiText.get(R.string.voice_guide_say)) != null
         }
         click(UiText.get(R.string.cockpit_back))
         await("back to the application window controls") {
             navigation.state.value.route == ControlsRoute.WINDOWS && text(split) != null
         }
+    }
+
+    fun testTwoContextualCatalogVisitsAndSearchReturnAfterActivityRecreation() {
+        val navigation = launchSettings()
+        val windows = UiText.get(R.string.settings_section_windows)
+        setSearch(windows)
+        click(windows)
+        val split = UiText.get(R.string.voice_link_split)
+        await("Windows and displays") { navigation.state.value.route == ControlsRoute.WINDOWS }
+        scrollUntil(split)
+        click(split)
+        val splitVisit = navigation.state.value.destination.key
+        val splitName = UiText.get(R.string.voice_effect_split)
+        await("Split command") { text(splitName) != null }
+        instrumentation.runOnMainSync {
+            navigation.open(ControlsRoute.VEHICLE)
+            navigation.openVoiceCatalog(VoiceCatalogLink.SEATS)
+        }
+        val seatGroup = UiText.get(R.string.voice_guide_group_seats)
+        await("seat commands in a separate visit") {
+            navigation.state.value.destination.catalog?.target == VoiceCatalogLink.SEATS && text(seatGroup) != null
+        }
+
+        val old = checkNotNull(activity)
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        try {
+            instrumentation.runOnMainSync { old.recreate() }
+            val resumed = monitor.waitForActivityWithTimeout(8_000) as? MainActivity
+            assertNotNull("The replacement Activity resumes", resumed)
+            assertNotSame(old, resumed)
+            activity = resumed
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+        await("seat commands after recreation") { text(seatGroup) != null }
+        click(UiText.get(R.string.cockpit_back))
+        await("the vehicle section") { navigation.state.value.route == ControlsRoute.VEHICLE }
+        click(UiText.get(R.string.cockpit_back))
+        await("original Split visit") { navigation.state.value.destination.key == splitVisit && text(splitName) != null }
+        click(UiText.get(R.string.cockpit_back))
+        await("Windows at its voice shortcut") {
+            navigation.state.value.route == ControlsRoute.WINDOWS && text(split) != null
+        }
+        click(UiText.get(R.string.cockpit_back))
+        await("original Windows search") { navigation.state.value.route == ControlsRoute.SETTINGS && text(windows) != null }
     }
 
     fun testSoundAndMediaLinksToTheMultimediaRestartBesideTheSystemReboot() {

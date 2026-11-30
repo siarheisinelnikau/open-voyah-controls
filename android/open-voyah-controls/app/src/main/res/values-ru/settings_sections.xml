@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_language_save_failed">Не удалось сохранить язык интерфейса. Попробуйте ещё раз.</string>
     <string name="settings_section_home">Главный экран и карточки</string>
     <string name="settings_section_home_summary">Сетка приложений, рабочие столы и штатные карточки</string>
     <string name="settings_section_windows">Окна и дисплеи</string>

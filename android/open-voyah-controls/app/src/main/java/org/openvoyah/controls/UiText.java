@@ -66,7 +66,12 @@ public final class UiText {
 
     public static void language(String value) {
         if (!supportsLanguage(value)) throw new IllegalArgumentException("Invalid UI language");
-        if (!preferences.edit().putString(LANGUAGE, value).commit()) throw new IllegalStateException("Could not save language");
+        String previous = preferences.getString(LANGUAGE, null);
+        if (!preferences.edit().putString(LANGUAGE, value).commit()) {
+            // SharedPreferences updates its in-memory value even when the disk write fails.
+            preferences.edit().putString(LANGUAGE, previous).apply();
+            throw new IllegalStateException("Could not save language");
+        }
         localized = null;
     }
 

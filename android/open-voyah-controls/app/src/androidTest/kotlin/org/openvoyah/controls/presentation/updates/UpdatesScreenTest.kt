@@ -171,17 +171,16 @@ class UpdatesScreenTest : InstrumentationTestCase() {
 
         show(available().copy(installation = UpdateInstallState(UpdateInstallPhase.INTERRUPTED)), "ru",
             guidance = R.string.updates_interrupted)
+        scrollTo(label(R.string.updates_cancel_pending))
+        assertEnabled(R.string.updates_cancel_pending, true)
+        capture("fixture-updates-russian-interrupted")
+        click(label(R.string.updates_cancel_pending))
+        await("Russian discard callback") { fixture.discard.get() == 1 }
         scrollTo(label(R.string.updates_startup_toggle))
         click(label(R.string.updates_startup_toggle))
         await("Russian startup switch") {
             fixture.startup.get() == 1 && control(label(R.string.updates_startup_toggle))?.isChecked == true
         }
-        scrollTo(label(R.string.updates_cancel_pending))
-        assertEnabled(R.string.updates_cancel_pending, true)
-        await("long Russian interruption guidance") { textNode(label(R.string.updates_interrupted)) != null }
-        capture("fixture-updates-russian-interrupted")
-        click(label(R.string.updates_cancel_pending))
-        await("Russian discard callback") { fixture.discard.get() == 1 }
         assertEquals(0, fixture.install.get())
         assertEquals(1, fixture.permission.get())
     }

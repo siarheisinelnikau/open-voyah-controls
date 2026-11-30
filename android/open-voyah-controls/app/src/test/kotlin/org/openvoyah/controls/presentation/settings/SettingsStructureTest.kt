@@ -21,6 +21,12 @@ class SettingsStructureTest {
         R.string.settings_section_driver to "Instrument cluster",
         R.string.settings_section_nav_bar to "Factory nav bar",
         R.string.settings_section_dock to "Controls dock",
+        R.string.home_weather_city to "Weather city",
+        R.string.home_card_activity to "App on the factory home card",
+        R.string.driver_navigator_open to "Open driver navigator",
+        R.string.passenger_workspace_clock to "Passenger clock",
+        R.string.panel_passenger_seat to "Passenger seat",
+        R.string.panel_main_apps to "Main apps",
         R.string.ui_34 to "Voice commands",
     )
     private val label: (Int) -> String = { labels[it] ?: "#$it" }
@@ -53,6 +59,34 @@ class SettingsStructureTest {
         }
         // Every part of a section page can be found by at least one of its settings.
         SettingsPartId.entries.forEach { part -> assertTrue("$part", SETTINGS_INDEX.any { it.part == part }) }
+    }
+
+    @Test
+    fun oldSectionNamesStillFindTheirNewRoutesInEachLanguage() {
+        val legacy = listOf("Launcher panel" to "Quick action bar", "Штатная панель" to "Панель быстрых действий",
+            "Зауыттық панель" to "Тез әрекет панелі")
+        for ((navBar, dock) in legacy) {
+            val localized = labels + mapOf(R.string.settings_part_panel to navBar, R.string.settings_part_dock to dock)
+            val resolve: (Int) -> String = { localized[it] ?: "#$it" }
+            assertEquals(ControlsRoute.NAV_BAR, searchSettings(navBar, resolve).single().route)
+            assertEquals(ControlsRoute.QUICK_ACTIONS, searchSettings(dock, resolve).single().route)
+        }
+    }
+
+    @Test
+    fun searchUsesFirmwareFeaturesAndTheSameNavBarLabelsAsTheEditor() {
+        val restricted = SettingsSearchCapabilities(factoryHomeCards = false, homeCardActivity = false,
+            driverNavigator = false, passengerWorkspace = false, navBarTitles = listOf(R.string.panel_main_apps))
+        fun find(query: String, capabilities: SettingsSearchCapabilities = restricted) = searchSettings(query, label, capabilities)
+
+        for (hidden in listOf("Weather city", "App on the factory home card", "Open driver navigator", "Passenger clock", "Passenger seat")) {
+            assertTrue(hidden, find(hidden).isEmpty())
+        }
+        assertEquals(ControlsRoute.NAV_BAR, find("Main apps").single().route)
+        val passenger = restricted.copy(passengerWorkspace = true, navBarTitles = listOf(R.string.panel_passenger_seat))
+        assertEquals(SettingsPartId.WINDOWS_PASSENGER, find("Passenger clock", passenger).single().part)
+        assertEquals(SettingsPartId.NAV_BAR_ASSIGNMENTS, find("Passenger seat", passenger).single().part)
+        assertTrue(find("Main apps", passenger).isEmpty())
     }
 
     @Test

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_language_save_failed">Could not save the interface language. Try again.</string>
     <string name="settings_section_home">Home and cards</string>
     <string name="settings_section_home_summary">App grid, desktops and factory home cards</string>
     <string name="settings_section_windows">Windows and displays</string>
