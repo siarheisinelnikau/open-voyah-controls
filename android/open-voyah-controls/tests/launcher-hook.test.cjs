@@ -18,6 +18,7 @@ const tagged = () => ({
 
 function harness(config, options = {}) {
     let originalCalls = 0;
+    let now = 0;
     const launched = [], logs = [], retries = [], timers = [];
     let inClick = false, inTheme = false, iconReads = 0, decodes = 0;
     const originalViews = [];
@@ -320,7 +321,7 @@ function harness(config, options = {}) {
                 assert.ok(classes[name], name); return classes[name];
             }
         },
-        Process: { id: 42 }, console: { log(line) { logs.push(line); } },
+        Process: { id: 42 }, console: { log(line) { logs.push(line); } }, Date: {now: () => now},
         setTimeout(fn,ms) { retries.push({fn,ms}); }, setInterval(fn) { timers.push(fn); return fn; },
         clearInterval(fn) {
             if (options.failDispose) throw new Error('java.lang.IllegalStateException: private timer');
@@ -344,7 +345,7 @@ function harness(config, options = {}) {
         holdView(view, ...coordinates) { return performHold(view, coordinates); },
         bar,
         setConfig(value) { config = value; },
-        tick() { timers.forEach(fn => fn()); },
+        tick(ms = 1000) { now += ms; timers.forEach(fn => fn()); },
         theme(nav) { dispatchTheme(nav); },
         select(nav, pkg, activity) { selection.implementation.call(nav, pkg, activity); },
         release(nav) { release.implementation.call(nav); },
@@ -409,9 +410,13 @@ test('unavailable or refused direct voice launches retain one native fallback', 
         assert.equal(h.tap(bar, 'screen_up_icon_1'), 'oem');
         assert.equal(h.originalCalls, 1);
         assert.equal(h.launched.length, 0);
-        assert.equal(voice.background, voice.stock);
+        assert.equal(voice.background === voice.stock, Boolean(options.missing));
+        const wasMissing = Boolean(options.missing);
         options.missing = null;
         options.failLaunch = false;
+        if (wasMissing) h.tick(30_000);
+        h.tap(bar, 'screen_up_icon_1');
+        assert.equal(h.launched.at(-1).intent.component, component);
         h.tap(bar, 'screen_up_icon_2');
         assert.equal(h.launched.at(-1).intent.component, action.component);
         assert.equal(h.originalCalls, 1);
@@ -495,18 +500,26 @@ test('clearing or disabling the Controls app menu restores the native icon, hold
     }
 });
 
-test('unavailable and failed Controls app-menu launches preserve native action and independent music', () => {
+test('the bottom Controls button opens the app grid again after a missing activity or failed launch', () => {
     for (const options of [{missing:'org.openvoyah.controls/org.openvoyah.controls.MainActivity'}, {failLaunch:true}]) {
         const h = harness(config({mainApps:{kind:'CONTROLS_APPS'}, navbar02:action}), options);
         const bar = h.bar(0), view = bar.views.screen_up_all_app_icon;
+        h.tick();
+        const menu = h.added(bar).find(button => button.getId() === view.getId());
         assert.equal(h.tap(bar, 'screen_up_all_app_icon'), 'oem');
         assert.equal(h.originalCalls, 1);
         assert.equal(h.launched.length, 0);
-        assert.equal(view.background, view.stock);
-        assert.equal(view.isLongClickable(), false);
+        assert.equal(view.background === view.stock, Boolean(options.missing));
+        assert.equal(view.isLongClickable(), !options.missing);
         options.failLaunch = false; options.missing = null;
-        assert.equal(h.tap(bar, 'screen_up_all_app_icon'), 'oem');
-        assert.equal(h.originalCalls, 2);
+        if (!menu) h.tick(30_000);
+        const recovered = h.added(bar).filter(button => button.getId() === view.getId());
+        assert.equal(recovered.length, 1);
+        if (menu) assert.equal(recovered[0], menu);
+        h.tapView(bar, recovered[0]);
+        h.tap(bar, 'screen_up_all_app_icon');
+        assert.deepEqual(h.launched.map(item => item.intent.action), Array(2).fill('org.openvoyah.controls.action.OPEN_APPS'));
+        assert.equal(h.originalCalls, 1);
         h.tap(bar, 'screen_up_icon_2');
         assert.equal(h.launched.at(-1).intent.component, action.component);
     }
@@ -548,11 +561,14 @@ test('unavailable and failed center assignments preserve native behavior without
             assert.equal(h.tap(bar, resource), 'oem');
             assert.equal(h.originalCalls, 1);
             assert.equal(h.launched.length, 0);
-            assert.equal(view.background, view.stock);
-            assert.equal(view.isLongClickable(), false);
+            assert.equal(view.background === view.stock, Boolean(options.missing));
+            assert.equal(view.isLongClickable(), !options.missing);
+            const wasMissing = Boolean(options.missing);
             options.failLaunch = false;
             options.missing = null;
-            // A failed button retains native fallback; an independent assignment stays usable.
+            if (wasMissing) h.tick(30_000);
+            h.tap(bar, resource);
+            assert.equal(h.launched.at(-1).intent.component, action.component);
             h.tap(bar, 'screen_up_icon_2');
             assert.equal(h.launched.at(-1).intent.component, music.component);
         }
@@ -897,19 +913,23 @@ test('a release token waits for native hold restoration and retries a failed res
     assert.equal(view.background, view.stock);
 });
 
-test('unavailable or failed launches keep or restore the stock icon and action', () => {
+test('an unavailable app keeps the stock action and a failed tap keeps an assigned icon and hold', () => {
     const missing = harness(config({navbar01:action}), {missing:action.component, failLaunch:true});
     const initial = missing.bar(0), first = initial.views.screen_up_icon_1;
     assert.equal(first.background, first.stock);
     assert.equal(first.isLongClickable(), false);
     assert.equal(missing.tap(initial, 'screen_up_icon_1'), 'oem');
 
-    const failing = harness(config({navbar01:action, navbar02:action}), {failLaunch:true});
+    const options = {failLaunch:true};
+    const failing = harness(config({navbar01:action, navbar02:action}), options);
     const bar = failing.bar(0), navigation = bar.views.screen_up_icon_1;
     assert.notEqual(navigation.background, navigation.stock);
     assert.equal(failing.tap(bar, 'screen_up_icon_1'), 'oem');
-    assert.equal(navigation.background, navigation.stock);
-    assert.equal(navigation.isLongClickable(), false);
+    assert.equal(navigation.background.layer.icon.component, action.component);
+    assert.equal(navigation.isLongClickable(), true);
+    options.failLaunch = false;
+    failing.tap(bar, 'screen_up_icon_1');
+    assert.equal(failing.launched.at(-1).intent.component, action.component);
     assert.equal(bar.views.screen_up_icon_2.background.layer.icon.component, action.component);
     assert.equal(failing.originalCalls, 1);
 });
@@ -1081,13 +1101,17 @@ test('lowered buttons launch on their display while hold and a failed launch run
         assert.ok(h.originalViews.every(view => view === bar.views.screen_up_icon_1));
         assert.equal(h.originalHolds, 0);
     }
-    const h = harness(config({mainApps:action}), {failLaunch:true}), bar = h.bar(0), [button] = h.added(bar);
+    const options = {failLaunch:true};
+    const h = harness(config({mainApps:{kind:'CONTROLS_APPS'}}), options), bar = h.bar(0), [button] = h.added(bar);
     assert.equal(h.tapView(bar, button), 'oem');
     assert.deepEqual([h.originalCalls, h.originalViews[0]], [1, bar.views.screen_up_all_app_icon]);
-    // A failed slot falls back everywhere: its button leaves the lowered menu and the normal view is restored.
-    assert.equal(h.added(bar).length, 0);
-    assert.equal(bar.views.screen_up_all_app_icon.background, bar.views.screen_up_all_app_icon.stock);
-    assert.deepEqual([h.lowered(bar).params.topMargin.value, h.lowered(bar).params.bottomMargin.value], [142, 142]);
+    assert.equal(h.added(bar)[0], button);
+    assert.equal(button.parent, h.lowered(bar));
+    assert.deepEqual([h.lowered(bar).params.topMargin.value, h.lowered(bar).params.bottomMargin.value], [0, 0]);
+    options.failLaunch = false;
+    h.tapView(bar, button);
+    assert.equal(h.launched.at(-1).intent.action, 'org.openvoyah.controls.action.OPEN_APPS');
+    assert.equal(h.originalCalls, 1);
 });
 
 test('the lowered Home keeps its own OEM click for hold and failed launches', () => {
@@ -1096,7 +1120,52 @@ test('the lowered Home keeps its own OEM click for hold and failed launches', ()
     assert.deepEqual([h.originalCalls, h.originalViews[0]], [1, bar.views[lowered.home]]);
     assert.equal(h.tap(bar, lowered.home), 'oem');
     assert.equal(h.originalViews[1], bar.views[lowered.home]);
-    assert.equal(bar.views[lowered.home].background, bar.views[lowered.home].stock);
+    assert.equal(bar.views[lowered.home].background.layer.icon.component, action.component);
+});
+
+test('the lower Controls button survives Navigator failure and is recreated once if the launcher removes it', () => {
+    const navigator = {kind:'LAUNCH_APP', component:'ru.yandex.yandexnavi/.NavigatorActivity'};
+    const options = {failLaunch:true, failNative:true};
+    const h = harness(config({navbar01:navigator, mainApps:{kind:'CONTROLS_APPS'}}), options);
+    const bar = h.bar(0);
+    h.tick();
+    const group = h.lowered(bar), [navigation, controls] = h.added(bar);
+    assert.doesNotThrow(() => h.tapView(bar, navigation));
+    assert.equal(h.originalCalls, 1);
+    assert.ok(h.logs.includes('OVC_PANEL_ERROR stage=fallback kind=IllegalStateException slot=navbar01'));
+    options.failLaunch = false;
+    h.tapView(bar, controls);
+    h.tapView(bar, navigation);
+    assert.deepEqual(h.launched.map(launch => launch.intent.component),
+        ['org.openvoyah.controls/org.openvoyah.controls.MainActivity', navigator.component]);
+    group.removeView(controls);
+    h.tick(30_000);
+    const [sameNavigation, recovered] = h.added(bar);
+    assert.equal(sameNavigation, navigation);
+    assert.notEqual(recovered, controls);
+    h.tapView(bar, recovered);
+    assert.equal(h.launched.at(-1).intent.action, 'org.openvoyah.controls.action.OPEN_APPS');
+    h.tick(30_000);
+    assert.deepEqual(h.added(bar), [navigation, recovered]);
+    assert.equal(h.originalCalls, 1);
+});
+
+test('Controls regains its icon and hold after an OEM redraw and stays cleared after an explicit reset', () => {
+    const h = harness(config({mainApps:{kind:'CONTROLS_APPS'}, navbar02:action})), bar = h.bar(0);
+    h.tick();
+    const controls = bar.views.screen_up_all_app_icon, music = bar.views.screen_up_icon_2;
+    const musicDraws = music.draws;
+    controls.setBackground(controls.stock);
+    controls.setLongClickable(false);
+    h.tick(30_000);
+    assert.equal(controls.background.layer.icon.component, 'org.openvoyah.controls/org.openvoyah.controls.MainActivity');
+    assert.equal(controls.isLongClickable(), true);
+    assert.equal(music.draws, musicDraws);
+    h.setConfig(config({navbar02:action})); h.tick();
+    h.tick(30_000);
+    assert.equal(controls.background, controls.stock);
+    assert.equal(h.tap(bar, 'screen_up_all_app_icon'), 'oem');
+    assert.equal(h.added(bar).some(view => view.getId() === controls.getId()), false);
 });
 
 test('selection marks the assigned button in each radio group and restores both', () => {
@@ -1174,7 +1243,8 @@ test('a lowered button that cannot be removed holds the release token and is ret
 
 test('a lowered menu that refuses buttons keeps its Home and the normal panel without redrawing them', () => {
     for (const failure of ['failAddView', 'failAddedIcon']) {
-        const h = harness(lowered.center, {[failure]:true}), bar = h.bar(0), group = h.lowered(bar);
+        const options = {[failure]:true};
+        const h = harness(lowered.center, options), bar = h.bar(0), group = h.lowered(bar);
         h.tick();
         const draws = bar.views.screen_up_icon_1.draws;
         for (let i = 0; i < 3; i++) h.tick();
@@ -1189,6 +1259,12 @@ test('a lowered menu that refuses buttons keeps its Home and the normal panel wi
         assert.deepEqual(errors, ['navbar01', 'navbar02', 'mainApps']
             .map(slot => 'OVC_PANEL_ICONS_ERROR stage=lowered kind=IllegalStateException slot=' + slot));
         assert.equal(h.logs.some(line => line.includes('private')), false);
+        options[failure] = false;
+        h.tick(30_000);
+        assert.equal(h.added(bar).length, 3);
+        assert.equal(bar.views.screen_up_icon_1.draws, draws);
+        h.tick(30_000);
+        assert.equal(h.added(bar).length, 3);
     }
 });
 

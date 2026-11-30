@@ -4,6 +4,8 @@ import { installHomeMediaCard } from './home-media-card.js';
 import { installPanelState } from './panel-state.js';
 import { installScreenLift } from './screen-lift.js';
 import { createReporter } from './report.js';
+import { DRIVER_NAVIGATOR_REQUEST } from './driver-navigator-window.js';
+import { HOME_APP_PAIR_REQUEST } from './home-app-card.js';
 
 const PREFIX = 'org.openvoyah.controls';
 const LEFT_PANEL = PREFIX + '.extra.LEFT_PANEL_PX';
@@ -164,20 +166,24 @@ Java.perform(function () {
 
     onClick.implementation = function (view) {
         if (stockClickView !== null && view?.equals(stockClickView)) return onClick.call(this, view);
-        let slot, action, native = view, added = false;
+        let slot, candidate, action, native = view, added = false;
         try {
             // An added lowered-menu button falls back to the OEM click of the normal view it stands for. OEM code
             // never gets the added button itself: it has no OEM subtype of its own.
             added = Boolean(view && panelState?.addedSlot(this, view));
-            if (view) native = panelState?.nativeView(this, view) ?? view;
-            if (added && native?.equals(view)) native = null;
+            if (added) {
+                native = null;
+                const mirror = panelState.nativeView(this, view);
+                if (mirror && !mirror.equals(view)) native = mirror;
+            }
             slot = slotFor(this, view);
-            const candidate = slot && actionFor(readConfig(this.mContext.value), slot);
+            candidate = slot && actionFor(readConfig(this.mContext.value), slot);
             // A button this instance lost track of still runs its slot's current assignment.
             if (candidate && (panelState?.active(this, view, candidate) || (added && !panelState.tracked(this, view)))) {
                 action = candidate;
             }
             if (action?.kind === 'LAUNCH_APP' && this.mScreenId.value === 0) {
+                if (homeCard?.releaseForLaunch(action.component) === false) return;
                 // The OEM window uses the same width even while its left-edge animation is in progress.
                 try {
                     const width = this.mLp.value.width.value;
@@ -191,14 +197,13 @@ Java.perform(function () {
                 return;
             }
         } catch (error) { report('click', error, slot ? {slot} : {}); }
-        if (action) {
-            try { panelState.failed(this, slot); }
-            catch (error) { report('restore', error, {slot}); }
-        }
-        // Call OEM code exactly once if unmapped, disabled, or the replacement failed; an added button without a
-        // normal view to stand for does nothing.
+        // Fall back for this tap. The same assigned button can try again on the next tap.
         if (native === null) return;
-        return onClick.call(this, native);
+        try { return onClick.call(this, native); }
+        catch (error) {
+            if (!candidate && !added) throw error;
+            report('fallback', error, {slot});
+        }
     };
 
     try {
@@ -254,9 +259,10 @@ Java.perform(function () {
             if (owner !== null) {
                 // A virtual call from a different hook can re-enter the click implementation.
                 const previous = stockClickView;
-                let native = this;
-                try { native = panelState.nativeView(owner, this) ?? this; }
+                let native = null;
+                try { native = panelState.nativeView(owner, this); }
                 catch (error) { report('hold', error, {slot}); }
+                if (native === null) return true;
                 stockClickView = native;
                 try { onClick.call(owner, native); }
                 catch (error) { report('hold', error, {slot}); }
@@ -280,6 +286,8 @@ Java.perform(function () {
     };
     // Its own failure leaves the factory navigation card and does not affect the panel.
     homeCard = installHomeNavigationCard(Java, {readConfig, onNavigation,
+        readDriverNavigatorRequest: context => Global.getString(context.getContentResolver(), DRIVER_NAVIGATOR_REQUEST),
+        readPairRequest: context => Global.getString(context.getContentResolver(), HOME_APP_PAIR_REQUEST),
         launch: (context, component) => launch(context, 0, {kind: 'LAUNCH_APP', component})});
     weatherCard = installHomeWeatherCard(Java, {readConfig, readWeather});
     mediaCard = installHomeMediaCard(Java, {readConfig,
@@ -298,6 +306,7 @@ Java.perform(function () {
             try { if (mediaCard !== null && !mediaCard.restoreAll()) restored = false; }
             catch (error) { restored = false; report('home_media', error); }
             if (restored) console.log('OVC_PANEL_ICONS_RESTORED ' + token);
+            return restored;
         }});
     // Injection normally occurs after launcher has already constructed the bars.
     Java.choose('com.qinggan.mainlauncher.navigation.NavigationBar', {

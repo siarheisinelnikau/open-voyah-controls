@@ -1,5 +1,5 @@
 import { createReporter } from './report.js';
-import { MEDIA_SLOTS, borrowSlot, focusOwner, mediaSources, returnSlot } from './media-slots.js';
+import { MEDIA_SLOTS, borrowSlot, focusOwner, mediaActivationRetry, mediaSources, returnSlot } from './media-slots.js';
 
 const MEDIA_POLL_MS = 2000;
 // Whether an app is installed is read again at most this often (a PackageManager call on the launcher's UI thread).
@@ -259,6 +259,13 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             for (const card of cardsNow) {
                 try { card.initMedia(); } catch (error) { report('present', error); }
             }
+            // The player can acquire focus before the launcher connects the borrowed slots.
+            // Let the factory policy republish that focus once the card knows about the source.
+            try {
+                const policy = Policy.getInstance(app());
+                const latest = policy.getLatestMediaInfo();
+                if (latest !== null && active.some(item => focus(item.value, latest) === true)) policy.notifyFocusChanged();
+            } catch (error) { report('refresh_focus', error); }
             return true;
         }
 
@@ -450,6 +457,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
         };
         hooks.push(focusLatest);
 
+        const activationRetry = mediaActivationRetry();
         function apply(now) {
             const context = app();
             if (context === null) return;
@@ -458,16 +466,16 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                 : {sources: setting.sources.filter(source => available(source, now)), hide: setting.hide};
             const effective = wanted !== null && (wanted.sources.length > 0 || wanted.hide.length > 0) ? wanted : null;
             const key = effective === null ? '' : JSON.stringify(effective);
+            const waiting = activationRetry.pending(key, now);
             if (key === activeKey && !dirty) return;
             if (active.length > 0 || hidden.length > 0 || activeKey !== '' || dirty) deactivate();
-            if (effective === null || dirty) return;
+            if (effective === null || dirty || waiting) return;
             try {
                 if (activate(effective)) activeKey = key;
             } catch (error) {
-                // Back to the factory card; the same configuration is not tried again until it changes.
                 report('activate', error);
+                activationRetry.defer(key, now);
                 deactivate();
-                activeKey = key;
             }
         }
 
