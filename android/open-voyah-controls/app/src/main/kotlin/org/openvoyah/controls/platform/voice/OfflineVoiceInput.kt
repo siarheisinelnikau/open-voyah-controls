@@ -41,6 +41,7 @@ import org.openvoyah.controls.domain.voice.SpeechEngine
 import org.openvoyah.controls.domain.voice.SpeechEvent
 import org.openvoyah.controls.domain.voice.VoiceInput
 import org.openvoyah.controls.domain.voice.VoiceOutcome
+import org.openvoyah.controls.domain.voice.VoiceTranscriptPolicy
 
 /** The speech lock of [SpeechModels] protects the microphone and native model across both voice entry points. */
 internal class OfflineVoiceInput(
@@ -52,7 +53,7 @@ internal class OfflineVoiceInput(
     private val listeningWindow: ListeningWindow = ListeningWindow.FOUR_SECONDS,
     /** Null uses the engine selected in Recognition, adjusted for the device and language. */
     private val engine: SpeechEngine? = null,
-    private val exact: ExactVoiceTranscripts = ExactVoiceTranscripts(),
+    private val transcripts: VoiceTranscriptPolicy = VoiceTranscriptPolicy(),
 ) : VoiceInput {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -167,7 +168,7 @@ internal class OfflineVoiceInput(
         stage("transcript")
         captureContext.ensureActive()
         val cue = endCue.takeUnless { focusLost.isCompleted }
-        return alongsideCue(cue) { decoder.finish(captured, replay, naturalPhrases, exact) }
+        return alongsideCue(cue) { decoder.finish(captured, replay, naturalPhrases, transcripts) }
     }
 
     private fun requestFocus(manager: AudioManager, focusLost: CompletableDeferred<Unit>): AudioFocusRequest? {
