@@ -338,31 +338,60 @@ export function displayMover({api, componentKey, prepare, placed, schedule, repo
         return outcome;
     }
 
+    function findRecordedTask(taskId, entry) {
+        const task = api.find(taskId);
+        if (task === null) return null;
+        const info = api.describe(task);
+        return info.component === entry.component && info.user === entry.user ? {task, display: info.display} : null;
+    }
+
     /** Needs the global lock. Brings a moved task back to the central display if it is still where it was put. */
     function returnTask(taskId, entry) {
+        const current = findRecordedTask(taskId, entry);
+        if (current?.display !== entry.to) {
+            moved.delete(taskId);
+            return false;
+        }
+        try {
+            if (!api.moveTask(current.task, 0)) {
+                throw Object.assign(Error('Task stayed on its display'), {code: 'rollback_failed'});
+            }
+        } catch (error) {
+            const after = findRecordedTask(taskId, entry);
+            if (after?.display !== 0) {
+                if (after?.display !== entry.to) moved.delete(taskId);
+                throw error;
+            }
+            report('move_recall', error);
+        }
         moved.delete(taskId);
-        const task = api.find(taskId);
-        if (task === null || api.describe(task).display !== entry.to) return false;
-        if (!api.moveTask(task, 0)) throw Object.assign(Error('Task stayed on its display'), {code: 'rollback_failed'});
         schedule(() => placed(entry.component, entry.user, taskId, 0));
         return true;
     }
 
     function recallFrom(display, reason) {
         let count = 0;
+        const failures = [];
         try {
             api.lock(() => {
                 for (const [taskId, entry] of [...moved]) {
-                    if (display === undefined || entry.to === display) count += returnTask(taskId, entry) ? 1 : 0;
+                    if (display !== undefined && entry.to !== display) continue;
+                    try {
+                        if (returnTask(taskId, entry)) count++;
+                    } catch (error) {
+                        failures.push(error);
+                    }
                 }
             });
         } catch (error) {
-            report('move_recall', error);
-            announce('OVC_WINDOW_MOVE to=0 reason=' + reason + ' outcome=failed');
-            return false;
+            failures.push(error);
         }
         if (count) announce('OVC_WINDOW_MOVE to=0 reason=' + reason + ' outcome=returned count=' + count);
-        return true;
+        if (failures.length) {
+            for (const error of failures) report('move_recall', error);
+            announce('OVC_WINDOW_MOVE to=0 reason=' + reason + ' outcome=failed');
+        }
+        return failures.length === 0;
     }
 
     return {

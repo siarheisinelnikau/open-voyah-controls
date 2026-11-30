@@ -105,7 +105,7 @@ internal class WindowSwipeViewModel(private val windows: AppWindowConfiguration)
 
     fun recall() {
         val state = mutable.value
-        if (state.working) return
+        if (state.working || state.saved == null) return
         mutable.value = state.copy(working = true, message = null)
         viewModelScope.launch {
             val returned = attempt { windows.recallMovedWindows() } == true
@@ -145,7 +145,7 @@ internal fun WindowSwipeControl(model: WindowSwipeViewModel) {
                 val message = if (state.working) R.string.ui_80 else state.message
                 message?.let { Text(label(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 if (state.working) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (state.saved != null && state.saved != 0) {
+                if (state.saved != null) {
                     CockpitAction(label(R.string.window_swipe_recall), model::recall, enabled = !state.working)
                 }
             }
