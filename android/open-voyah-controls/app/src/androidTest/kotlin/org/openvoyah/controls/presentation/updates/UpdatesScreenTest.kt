@@ -5,7 +5,6 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
-import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
@@ -114,7 +113,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         await("download callback") { fixture.install.get() == 1 }
         assertEnabled(R.string.updates_check, false)
         assertEnabled(R.string.updates_download_install, false)
-        scrollTo(label(R.string.updates_cancel_download))
+        revealStatusAction(R.string.updates_cancel_download)
         assertEnabled(R.string.updates_cancel_download, true)
         capture("fixture-updates-downloading")
 
@@ -132,7 +131,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         show(available().copy(installation = UpdateInstallState(UpdateInstallPhase.INTERRUPTED)),
             guidance = R.string.updates_interrupted)
         assertEnabled(R.string.updates_download_install, false)
-        scrollTo(label(R.string.updates_cancel_pending))
+        revealStatusAction(R.string.updates_cancel_pending)
         assertEnabled(R.string.updates_cancel_pending, true)
         capture("fixture-updates-interrupted")
         click(label(R.string.updates_cancel_pending))
@@ -163,7 +162,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
 
     fun testPermissionRecoveryAndLongRussianTextRemainReachable() {
         show(available().copy(problem = UpdateProblem.INSTALL_PERMISSION), guidance = R.string.updates_error_permission)
-        scrollTo(label(R.string.updates_allow_installation))
+        revealStatusAction(R.string.updates_allow_installation)
         assertEnabled(R.string.updates_allow_installation, true)
         capture("fixture-updates-permission-error")
         click(label(R.string.updates_allow_installation))
@@ -172,7 +171,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
 
         show(available().copy(installation = UpdateInstallState(UpdateInstallPhase.INTERRUPTED)), "ru",
             guidance = R.string.updates_interrupted)
-        scrollTo(label(R.string.updates_cancel_pending))
+        revealStatusAction(R.string.updates_cancel_pending)
         assertEnabled(R.string.updates_cancel_pending, true)
         capture("fixture-updates-russian-interrupted")
         click(label(R.string.updates_cancel_pending))
@@ -201,6 +200,13 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         val text = label(id)
         scrollTo(text)
         await("$text enabled=$expected") { control(text)?.isEnabled == expected }
+    }
+
+    private fun revealStatusAction(id: Int) {
+        val title = label(id)
+        if (checkNotNull(activity).resources.configuration.screenWidthDp >= 1100) {
+            await("status action on the wide layout: $title") { textNode(title) != null }
+        } else scrollTo(title)
     }
 
     private fun click(text: String) {
@@ -251,7 +257,6 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         val showAttempts = mutableSetOf<String>()
         val edges = mutableSetOf<Int>()
         var direction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        var useTouch = false
         fun note(value: String) {
             if (observations.size == 12) observations.removeFirst()
             observations.addLast(value)
@@ -274,22 +279,18 @@ class UpdatesScreenTest : InstrumentationTestCase() {
                 SystemClock.sleep(40)
                 continue
             }
-            val acted = if (useTouch) {
-                drag(scroll, forwards = direction == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                true
-            } else scroll.actionList.any { it.id == direction } && scroll.performAction(direction)
+            val acted = scroll.actionList.any { it.id == direction } && scroll.performAction(direction)
             instrumentation.waitForIdleSync()
             val after = settledTree(deadline, before.signature)
-            note("scroll=$direction touch=$useTouch accepted=$acted changed=${after.signature != before.signature} settled=${after.settled}")
+            note("scroll=$direction accepted=$acted changed=${after.signature != before.signature} settled=${after.settled}")
             if (!after.settled) continue
             if (textNode(text) != null) return
             val progressed = acted && after.signature != before.signature && visited.add(direction to after.signature)
             if (!progressed) {
                 edges += direction
                 if (edges.size == 2) {
-                    // A half-hidden action may still have a hit area but no text node under a snapped viewport.
-                    // Try a smaller physical drag through the two columns.
-                    useTouch = true
+                    // Compose can expose the previous layout while the next frame publishes semantics.
+                    // Retry the complete viewport under the same deadline even after both edges were visited.
                     edges.clear()
                     visited.clear()
                     showAttempts.clear()
@@ -300,25 +301,6 @@ class UpdatesScreenTest : InstrumentationTestCase() {
             }
         }
         failEvidence("scroll target $text\n" + observations.joinToString("\n"))
-    }
-
-    private fun drag(scroll: AccessibilityNodeInfo, forwards: Boolean) {
-        val viewport = Rect().also(scroll::getBoundsInScreen)
-        val x = viewport.left + viewport.width() * .25f
-        val startY = viewport.top + viewport.height() * if (forwards) .73f else .40f
-        val distance = viewport.height() * if (forwards) -.33f else .33f
-        val start = SystemClock.uptimeMillis()
-        fun send(action: Int, y: Float) {
-            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
-            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
-        }
-        send(MotionEvent.ACTION_DOWN, startY)
-        for (step in 1..8) {
-            SystemClock.sleep(16)
-            send(MotionEvent.ACTION_MOVE, startY + distance * step / 8)
-        }
-        SystemClock.sleep(100)
-        send(MotionEvent.ACTION_UP, startY + distance)
     }
 
     private data class SettledTree(val signature: String, val settled: Boolean)

@@ -56,6 +56,7 @@ internal fun UpdatesScreen(state: UpdatesState, back: () -> Unit, check: () -> U
                     else state.localInstallProblem?.let { CockpitFeedback(problemText(it), error = true) }
                 }
             }
+        }, second = {
             val status = workMessage(state)
             val showInstallResult = state.work == UpdateWork.IDLE || state.work == UpdateWork.PREPARING
             val problem = state.problem ?: state.installation.problem.takeIf { showInstallResult }
@@ -76,7 +77,6 @@ internal fun UpdatesScreen(state: UpdatesState, back: () -> Unit, check: () -> U
                     }
                 }
             }
-        }, second = {
             CockpitSection(text(R.string.updates_startup_heading), CockpitIcon.SETTINGS, text(R.string.updates_startup_description)) {
                 CockpitSwitch(R.string.updates_startup_toggle, state.checkOnStartup, !state.preferenceSaving, startup)
                 Text(text(R.string.updates_user_action), color = MaterialTheme.colorScheme.onSurfaceVariant)
