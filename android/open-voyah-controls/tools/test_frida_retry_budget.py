@@ -7,11 +7,11 @@ import tempfile
 import unittest
 
 from test_boot_hook import BASH, posix_path
+from test_frida_shutdown import bridge_channel_declarations, compile_bridge_fixture
 
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 SOURCE = WORKSPACE / "app/src/main/java/org/openvoyah/controls/data/frida/FridaBridge.java"
-CHANNELS = ("", "locale-setting", "locale-vehicle", "locale-bluetooth", "locale-hiboard", "window", "navigation", "can")
 
 
 class FridaRetryBudgetTest(unittest.TestCase):
@@ -23,7 +23,7 @@ class FridaRetryBudgetTest(unittest.TestCase):
         cls.addClassCleanup(cls.generated.cleanup)
         directory = Path(cls.generated.name)
         source = SOURCE.read_text(encoding="utf-8")
-        channels = next(line for line in source.splitlines() if "private static final String[] CHANNELS =" in line)
+        channels = bridge_channel_declarations(source)
         reset = source[source.index("    private void resetRetryBudget("):source.index("    private String checkedInjectorVersion(")]
         quote = next(line for line in source.splitlines() if "private static String quote(" in line)
         fixture = directory / "FridaRetryFixture.java"
@@ -34,13 +34,18 @@ class FridaRetryBudgetTest(unittest.TestCase):
             + "private void verifyUpdateQuiescence() { quiet = true; }\n"
             + "private String command(String script) { if (!quiet) throw new AssertionError(\"Missing fresh quiescence\"); System.out.print(script); return \"\"; }\n"
             + quote + "\n" + reset
-            + "public static void main(String[] args) throws Exception { new FridaRetryFixture(args[0]).resetRetryBudget(); }\n}\n",
+            + "public static void main(String[] args) throws Exception {\n"
+            + "if (args.length == 0) { for (String suffix : CHANNELS) System.out.println(suffix); }\n"
+            + "else new FridaRetryFixture(args[0]).resetRetryBudget();\n}\n}\n",
             encoding="utf-8", newline="\n")
         jdk = Path(os.environ.get("JAVA_HOME", r"C:\Program Files\Android\Android Studio\jbr"))
         javac = jdk / "bin/javac.exe" if os.name == "nt" else shutil.which("javac")
         cls.java = jdk / "bin/java.exe" if os.name == "nt" else shutil.which("java")
-        subprocess.run([str(javac), "-d", str(directory), str(fixture)], check=True, capture_output=True, text=True, timeout=30)
+        compile_bridge_fixture(javac, fixture)
         cls.classpath = str(directory)
+        channel_names = subprocess.run([str(cls.java), "-cp", cls.classpath, "FridaRetryFixture"],
+                                       check=True, capture_output=True, text=True, timeout=10).stdout
+        cls.channels = tuple(suffix.removeprefix("/") for suffix in channel_names.splitlines())
 
     def setUp(self):
         parent = WORKSPACE / "build/frida-retry-fixtures"
@@ -49,7 +54,7 @@ class FridaRetryBudgetTest(unittest.TestCase):
         self.root = Path(directory.name)
         self.base = self.root / "runtime"
         self.counters = []
-        for suffix in CHANNELS:
+        for suffix in self.channels:
             channel = self.base / suffix
             channel.mkdir(mode=0o700, parents=True, exist_ok=True)
             for name, value in (("failure.boot", "fixture-boot\n"), ("failure.count", "5\n")):
@@ -109,7 +114,7 @@ sync() {{ :; }}
     def test_absent_optional_channels_are_allowed(self):
         for file in self.counters[2:]:
             file.unlink()
-        for suffix in CHANNELS[1:]:
+        for suffix in self.channels[1:]:
             (self.base / suffix).rmdir()
         result = self.reset()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)

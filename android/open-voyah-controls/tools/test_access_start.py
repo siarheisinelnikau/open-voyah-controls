@@ -27,13 +27,15 @@ class AccessStartParserTest(unittest.TestCase):
         self.tcp.write_text(HEADER4, newline="\n")
         self.tcp6.write_text(HEADER6, newline="\n")
         source = (ROOT / "tools/access-start.sh").read_text(encoding="utf-8")
-        source = source[source.index("port_available() {"):source.index('[ "$(id -u)" = 0 ]')]
+        # Include the parser's helpers and stop before any bootstrap commands run.
+        source = source[source.index("pa_hex() {"):source.index('[ "$(id -u)" = 0 ]')]
         self.parser = source.replace("/proc/net/tcp6", posix_path(self.tcp6)).replace("/proc/net/tcp", posix_path(self.tcp))
 
     def check_available(self, expected):
         result = subprocess.run([BASH, "-s"], input=self.parser + "\nport_available\n",
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(0 if expected else 1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("", result.stderr)
 
     def test_empty_valid_tables_are_available(self):
         self.check_available(True)

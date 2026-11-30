@@ -18,6 +18,18 @@ APK = b"portable evidence fixture APK"
 ACTIVITY_PERMISSION = "android.car.permission.CAR_EXTERIOR_LIGHTS"
 SELECTOR_PERMISSION = "android.car.permission.CONTROL_CAR_EXTERIOR_LIGHTS"
 SEATS_PERMISSION = "android.car.permission.CONTROL_CAR_SEATS"
+FIRMWARE_PACKAGES = (
+    "android",
+    "com.qinggan.app.launcher",
+    "com.qinggan.app.setting",
+    "com.qinggan.app.vehicle",
+    "com.qinggan.bluetoothphone",
+    "com.qinggan.app.hiboard",
+    "com.qinggan.cluster",
+    "com.qinggan.canbus.service",
+    "com.qinggan.app.login",
+)
+ACCOUNT_PROVIDER = "com.qinggan.tracking.fixture"
 
 
 def expected_headlight_configs(
@@ -124,22 +136,33 @@ class FirmwareEvidenceTest(unittest.TestCase):
         self.assertNotIn("factory_product", report["device"])
         self.assertEqual("Enforcing", report["selinux"])
         self.assertEqual("Fixture head unit", report["model"])
-        self.assertEqual(8, len(report["packages"]))
+        self.assertCountEqual(FIRMWARE_PACKAGES, [package["package"] for package in report["packages"]])
         account = report["account_evidence"]
         self.assertEqual(1, len(account["diagnostic_packages"]))
         diagnostic = account["diagnostic_packages"][0]
+        self.assertEqual(ACCOUNT_PROVIDER, diagnostic["package"])
         self.assertTrue(diagnostic["diagnostic_only"])
         self.assertNotIn("candidate_catalog_row", diagnostic)
         for package in report["packages"] + account["diagnostic_packages"]:
             self.assertNotIn("unavailable", package)
             self.assertEqual(hashlib.sha256(APK).hexdigest(), package["apk_sha256"])
             self.assertEqual("1" * 64, package["signing_cert_sha256"])
+        device = report["device"]
+        for package in report["packages"]:
+            self.assertEqual([
+                device["fingerprint"], device["sdk"], device["abi"], device["product"],
+                package["package"], package["signing_cert_sha256"], package["apk_sha256"],
+            ], package["candidate_catalog_row"].split("\t"))
         commands = self.commands()
         self.assertFalse(any("check-permission" in row or "get-current-user" in row for row in commands))
         self.assertFalse(any("car_service" in row for row in commands))
         self.assertFalse(any("ro.build.product_3rdparty" in row for row in commands))
         java_commands = [row for row in commands if Path(row[0]).name == "java.exe"]
-        self.assertEqual(10, len(java_commands))
+        self.assertEqual(1, sum(row[3:] == ["version"] for row in java_commands))
+        self.assertCountEqual(FIRMWARE_PACKAGES + (ACCOUNT_PROVIDER,), [
+            Path(row[-1]).stem for row in java_commands if row[3] == "verify"
+        ])
+        self.assertEqual(len(FIRMWARE_PACKAGES) + 2, len(java_commands))
         jar = self.sdk / f"build-tools/{version}/lib/apksigner.jar"
         for row in java_commands:
             self.assertEqual(java, Path(row[0]))
@@ -152,7 +175,7 @@ class FirmwareEvidenceTest(unittest.TestCase):
         self.assertNotIn("PRIVATE_RECORD_MUST_NOT_APPEAR", result.stdout + result.stderr)
         self.assertFalse(account["complete_backup"])
         self.assertEqual("unavailable", account["restore_contract"])
-        self.assertEqual("com.qinggan.tracking.fixture", account["provider"]["package"])
+        self.assertEqual(ACCOUNT_PROVIDER, account["provider"]["package"])
         self.assertEqual("metadata-observed", account["account_file"]["status"])
         self.assertFalse(account["account_file"]["content_collected"])
         self.assertEqual("not-observed", account["account_file"]["record_classification"])
@@ -160,7 +183,7 @@ class FirmwareEvidenceTest(unittest.TestCase):
         self.assertNotIn("fixture-hardware", result.stdout)
         inspected = [package for package in report["packages"] + account["diagnostic_packages"]
                      if "account_components" in package]
-        self.assertEqual({"com.qinggan.app.login", "com.qinggan.app.vehicle", "com.qinggan.tracking.fixture"},
+        self.assertEqual({"com.qinggan.app.login", "com.qinggan.app.vehicle", ACCOUNT_PROVIDER},
                          {package["package"] for package in inspected})
         for package in inspected:
             inventory = package["account_components"]
@@ -552,15 +575,20 @@ class FirmwareEvidenceTest(unittest.TestCase):
         for state in ("missing", "ambiguous"):
             with self.subTest(state=state):
                 self.environment["OVC_FIRMWARE_FIXTURE_PROVIDER"] = state
+                command_start = len(self.commands())
                 result = self.collect()
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 report = json.loads(result.stdout)
                 provider = report["account_evidence"]["provider"]
                 self.assertEqual("unavailable" if state == "missing" else state, provider["status"])
                 self.assertNotIn("package", provider)
-                self.assertEqual(8, len(report["packages"]))
+                self.assertNotIn("component", provider)
+                self.assertCountEqual(FIRMWARE_PACKAGES, [package["package"] for package in report["packages"]])
                 self.assertEqual([], report["account_evidence"]["diagnostic_packages"])
-                self.assertNotIn("unrelated.package", result.stdout)
+                queries = {row[-1] for row in self.commands()[command_start:] if row[3:6] == ["shell", "pm", "path"]}
+                self.assertEqual(set(FIRMWARE_PACKAGES), queries)
+                for unknown in (ACCOUNT_PROVIDER, "com.qinggan.other.fixture", "unrelated.package"):
+                    self.assertNotIn(unknown, result.stdout)
 
     def test_account_metadata_classification_never_contains_record_values(self):
         for state in ("absent", "linked", "non-regular", "unavailable", "unstable", "empty", "oversized",
