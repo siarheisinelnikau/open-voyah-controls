@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
@@ -250,6 +251,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         val showAttempts = mutableSetOf<String>()
         val edges = mutableSetOf<Int>()
         var direction = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        var useTouch = false
         fun note(value: String) {
             if (observations.size == 12) observations.removeFirst()
             observations.addLast(value)
@@ -272,18 +274,22 @@ class UpdatesScreenTest : InstrumentationTestCase() {
                 SystemClock.sleep(40)
                 continue
             }
-            val acted = scroll.actionList.any { it.id == direction } && scroll.performAction(direction)
+            val acted = if (useTouch) {
+                drag(scroll, forwards = direction == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                true
+            } else scroll.actionList.any { it.id == direction } && scroll.performAction(direction)
             instrumentation.waitForIdleSync()
             val after = settledTree(deadline, before.signature)
-            note("scroll=$direction accepted=$acted changed=${after.signature != before.signature} settled=${after.settled}")
+            note("scroll=$direction touch=$useTouch accepted=$acted changed=${after.signature != before.signature} settled=${after.settled}")
             if (!after.settled) continue
             if (textNode(text) != null) return
             val progressed = acted && after.signature != before.signature && visited.add(direction to after.signature)
             if (!progressed) {
                 edges += direction
                 if (edges.size == 2) {
-                    // Compose can expose the previous layout while the next frame publishes semantics.
-                    // Retry the complete viewport under the same deadline even after both edges were visited.
+                    // A half-hidden action may still have a hit area but no text node under a snapped viewport.
+                    // Try a smaller physical drag through the two columns.
+                    useTouch = true
                     edges.clear()
                     visited.clear()
                     showAttempts.clear()
@@ -294,6 +300,25 @@ class UpdatesScreenTest : InstrumentationTestCase() {
             }
         }
         failEvidence("scroll target $text\n" + observations.joinToString("\n"))
+    }
+
+    private fun drag(scroll: AccessibilityNodeInfo, forwards: Boolean) {
+        val viewport = Rect().also(scroll::getBoundsInScreen)
+        val x = viewport.left + viewport.width() * .25f
+        val startY = viewport.top + viewport.height() * if (forwards) .73f else .40f
+        val distance = viewport.height() * if (forwards) -.33f else .33f
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, startY)
+        for (step in 1..8) {
+            SystemClock.sleep(16)
+            send(MotionEvent.ACTION_MOVE, startY + distance * step / 8)
+        }
+        SystemClock.sleep(100)
+        send(MotionEvent.ACTION_UP, startY + distance)
     }
 
     private data class SettledTree(val signature: String, val settled: Boolean)

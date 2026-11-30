@@ -202,16 +202,7 @@ class ComposeScreensTest : InstrumentationTestCase() {
             assertComposeContent(activity)
             if (route == ControlsRoute.APPS) assertAppGrid(activity)
             if (route == ControlsRoute.VOICE) awaitText(UiText.get(R.string.ui_34), 10_000)
-            if (route == ControlsRoute.DISPLAY) {
-                val deadline = SystemClock.uptimeMillis() + 8_000
-                val previewDetails = UiText.get(R.string.display_preview_details)
-                scrollTo(previewDetails)
-                fun ready() = nodes().any {
-                    it.isVisibleToUser && it.text?.toString()?.matches(Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")) == true
-                }
-                while (!ready() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
-                assertTrue("The virtual display did not become ready", ready())
-            }
+            if (route == ControlsRoute.DISPLAY) awaitReadyVirtualPreview()
             capture(name)
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()
@@ -2464,6 +2455,14 @@ class ComposeScreensTest : InstrumentationTestCase() {
         awaitEditor("")
     }
 
+    private fun awaitReadyVirtualPreview() {
+        scrollTo(UiText.get(R.string.display_preview_details))
+        val dimensions = Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")
+        awaitCondition("The virtual display did not become ready", timeout = 8_000) {
+            nodes().any { it.isVisibleToUser && it.text?.toString()?.matches(dimensions) == true }
+        }
+    }
+
     fun testVirtualPreviewShowsOnlySelectedContent() {
         val store = app.getSharedPreferences(DisplayPreviewPreferences.STORE, 0)
         val original = store.getString("content", null)
@@ -2478,12 +2477,8 @@ class ComposeScreensTest : InstrumentationTestCase() {
             }
             val activity = launch(ControlsNavigation.intent(app, ControlsRoute.DISPLAY)) as MainActivity
             awaitRoute(activity, ControlsRoute.DISPLAY)
-            val ready = Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")
-            val deadline = SystemClock.uptimeMillis() + 8_000
-            while (nodes().none { it.text?.toString()?.matches(ready) == true } && SystemClock.uptimeMillis() < deadline) {
-                SystemClock.sleep(100)
-            }
-            assertTrue("The virtual display did not become ready", nodes().any { it.text?.toString()?.matches(ready) == true })
+            awaitReadyVirtualPreview()
+            scrollTo(UiText.get(R.string.virtual_display), towardsStart = true)
 
             val media = UiText.get(R.string.display_preview_show_media)
             val route = UiText.get(R.string.display_preview_show_navigation)
