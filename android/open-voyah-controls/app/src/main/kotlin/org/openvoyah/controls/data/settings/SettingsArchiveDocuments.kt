@@ -21,6 +21,7 @@ internal class LocalSettingsArchiveDocuments(context: Context) : SettingsArchive
     private class Prepared(val value: LocalSettingsArchive.Restore) : SettingsArchiveDocuments.Restore {
         override val bindingCount: Int get() = value.bindingCount
         override val complete: Boolean get() = value.complete
+        override val reviewSections = value.reviewSections().toSet()
     }
 
     override fun export(document: String) {

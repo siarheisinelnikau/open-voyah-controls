@@ -9,6 +9,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -40,6 +42,7 @@ import org.openvoyah.controls.data.vehicle.comfort.AdaptiveBrightnessPreferences
 import org.openvoyah.controls.data.vehicle.comfort.PlaybackComfortPreferences;
 import org.openvoyah.controls.diagnostics.ControlsLog;
 import org.openvoyah.controls.domain.display.AppDisplayDefaults;
+import org.openvoyah.controls.domain.settings.ArchiveReviewSection;
 
 /** File format and recoverable restore for the independent local settings stores. */
 public final class LocalSettingsArchive {
@@ -267,6 +270,17 @@ public final class LocalSettingsArchive {
             this.bindingCount = bindingCount;
             this.complete = complete;
         }
+
+        public Set<ArchiveReviewSection> reviewSections() {
+            var sections = EnumSet.noneOf(ArchiveReviewSection.class);
+            if (optional != null) {
+                if (optional.actionPermissions() != null) sections.add(ArchiveReviewSection.ACTION_PERMISSIONS);
+                if (optional.vehicleAutomation() != null) sections.add(ArchiveReviewSection.VEHICLE_AUTOMATION);
+                if (optional.seasonalClimate() != null) sections.add(ArchiveReviewSection.SEASONAL_CLIMATE);
+                if (optional.conditionalRules() != null) sections.add(ArchiveReviewSection.CONDITIONAL_RULES);
+            }
+            return sections;
+        }
     }
 
     public Restore prepare(String raw) throws Exception {
@@ -275,9 +289,9 @@ public final class LocalSettingsArchive {
         try {
             return parse(raw);
         } catch (JSONException ex) {
-            // org.json messages quote the input ("at character N of ..."), which can hold contacts and phone numbers.
-            ControlsLog.warn("settings_import", ex, "store", "archive", "outcome", "invalid_json");
-            throw new IOException(UiText.get(R.string.settings_archive_invalid), ex);
+            // Keep the parser error type. Its message can quote contacts and phone numbers from the archive.
+            ControlsLog.warn("settings_import", "store", "archive", "outcome", "invalid_json", "error", ex.getClass().getSimpleName());
+            throw new IOException(UiText.get(R.string.settings_archive_invalid));
         }
     }
 

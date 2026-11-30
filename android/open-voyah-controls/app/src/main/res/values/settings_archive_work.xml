@@ -1,4 +1,8 @@
 <resources>
+    <string name="settings_archive_review_action_permissions">Allowed actions are replaced. Actions missing from the backup become allowed.</string>
+    <string name="settings_archive_review_vehicle_automation">Vehicle routines are replaced. Enabled routines can change headlight behavior or remember the driving mode.</string>
+    <string name="settings_archive_review_seasonal_climate">Seasonal climate presets are replaced. Enabled presets can adjust climate and seat heating or ventilation automatically.</string>
+    <string name="settings_archive_review_conditional_rules">If–then rules are replaced. Enabled rules can start routines when their conditions are met.</string>
     <string name="settings_archive_exporting">Saving the complete settings backup…</string>
     <string name="settings_archive_reading">Reading and checking the settings file…</string>
     <string name="settings_archive_applying">Restoring settings and refreshing active controls. Please wait…</string>

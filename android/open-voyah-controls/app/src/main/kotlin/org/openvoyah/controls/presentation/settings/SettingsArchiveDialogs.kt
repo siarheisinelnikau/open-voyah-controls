@@ -20,6 +20,7 @@ import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
 import org.openvoyah.controls.data.settings.FridaSettingsArchiveRuntime
 import org.openvoyah.controls.data.settings.LocalSettingsArchiveDocuments
+import org.openvoyah.controls.domain.settings.ArchiveReviewSection
 import org.openvoyah.controls.presentation.settings.SettingsArchiveViewModel.State
 import org.openvoyah.controls.presentation.settings.SettingsArchiveViewModel.Work
 import org.openvoyah.controls.presentation.theme.CockpitAction
@@ -134,9 +135,18 @@ class SettingsArchiveDialogs @JvmOverloads constructor(
                         Work.PREPARE -> R.string.settings_archive_reading
                         Work.APPLY -> R.string.settings_archive_applying
                     })
-                    is State.Confirmation -> UiText.get(R.string.ui_127) + state.restore.bindingCount +
-                        UiText.get(R.string.ui_128) + if (state.restore.complete)
-                            "\n\n" + UiText.get(R.string.settings_archive_scope) else ""
+                    is State.Confirmation -> buildString {
+                        append(UiText.get(R.string.ui_127)).append(state.restore.bindingCount).append(UiText.get(R.string.ui_128))
+                        for (section in state.restore.reviewSections) {
+                            append("\n\n").append(UiText.get(when (section) {
+                                ArchiveReviewSection.ACTION_PERMISSIONS -> R.string.settings_archive_review_action_permissions
+                                ArchiveReviewSection.VEHICLE_AUTOMATION -> R.string.settings_archive_review_vehicle_automation
+                                ArchiveReviewSection.SEASONAL_CLIMATE -> R.string.settings_archive_review_seasonal_climate
+                                ArchiveReviewSection.CONDITIONAL_RULES -> R.string.settings_archive_review_conditional_rules
+                            }))
+                        }
+                        if (state.restore.complete) append("\n\n").append(UiText.get(R.string.settings_archive_scope))
+                    }
                     is State.Completed -> if (state.exported) UiText.get(R.string.ui_124)
                         else UiText.get(R.string.settings_archive_restored) +
                             (state.runtimeError?.let { "\n\n" + UiText.get(R.string.settings_archive_runtime_failed) + it } ?: "")
