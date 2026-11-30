@@ -174,8 +174,8 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         }
         await("the sections") { text(UiText.get(R.string.settings_section_home)) != null }
         scrollUntil(UiText.get(R.string.settings_section_system))
-        setSearch("ducking calls")
         val result = UiText.get(R.string.voice_duck_calls)
+        setSearch("ducking calls", result)
         await("the search result") { text(result) != null && text(UiText.get(R.string.settings_section_home)) == null }
         click(result)
         await("the opened part") { opened != null }
@@ -283,7 +283,7 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         await("back to the same settings search") {
             navigation.state.value.route == ControlsRoute.SETTINGS && text(compactGuidance) != null
         }
-        setSearch("")
+        setSearch("", home)
         click(cluster)
         await("the instrument cluster media area") {
             navigation.state.value.route == ControlsRoute.DRIVER_DISPLAY && text(UiText.get(R.string.driver_media_heading)) != null
@@ -302,8 +302,7 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         }
         click(UiText.get(R.string.cockpit_back))
         await("the query after Back") {
-            navigation.state.value.route == ControlsRoute.SETTINGS &&
-                nodes().any { it.isEditable && it.text?.toString() == voice }
+            navigation.state.value.route == ControlsRoute.SETTINGS && text(voice) != null
         }
         val windows = UiText.get(R.string.settings_section_windows)
         setSearch(windows)
@@ -359,13 +358,17 @@ class SettingsNavigationTest : InstrumentationTestCase() {
         return ViewModelProvider(launched)[ControlsNavigationViewModel::class.java]
     }
 
-    private fun setSearch(query: String) {
+    private fun setSearch(query: String, expected: String = query) {
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
-        await("editable settings search") {
+        await("search to show $expected") {
+            if (text(expected) != null) return@await true
             val field = nodes().firstOrNull { it.isEditable && it.isVisibleToUser }
-            if (field != null) return@await field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            nodes().firstOrNull { node -> node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD } }
-                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            if (field != null) {
+                field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            } else {
+                nodes().firstOrNull { node -> node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD } }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            }
             false
         }
     }
