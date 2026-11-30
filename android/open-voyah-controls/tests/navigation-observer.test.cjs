@@ -9,6 +9,7 @@ const SERVICE = 'com.qinggan.cluster.service.InstrumentClusterService$ClusterMan
 
 function harness(options = {}) {
     const broadcasts = [], logs = [];
+    const timers = new Map();
     let originalCalls = 0;
     const app = {getContentResolver: () => ({}), sendBroadcast(intent) {
         if (options.refuse) throw Error('java.lang.SecurityException: Permission Denial: private.receiver');
@@ -33,10 +34,22 @@ function harness(options = {}) {
             assert.ok(classes[name], name);
             return classes[name];
         }},
-        console:{log:line => logs.push(line)}
+        console:{log:line => logs.push(line)},
+        setInterval(callback, period) {
+            timers.set(callback, period);
+            return callback;
+        },
+        clearInterval(callback) { timers.delete(callback); }
     });
     return {options, broadcasts, logs, update:info => update.implementation.call({}, info),
-        get originalCalls() { return originalCalls; }};
+        tick(at) {
+            options.at = at;
+            for (const [callback, period] of timers) {
+                assert.equal(period, 3000);
+                callback();
+            }
+        },
+        get originalCalls() { return originalCalls; }, get activeTimers() { return timers.size; }};
 }
 
 function navigation({state = 'GUIDING', road = 'Main Street', next = 'Second Avenue', meters = 250} = {}) {
@@ -54,15 +67,16 @@ test('route and end events reach the Controls receiver once per change of data',
     const [route] = h.broadcasts;
     assert.equal(route.action, 'org.openvoyah.controls.action.NAVIGATION_EVENT');
     assert.equal(route.component, 'org.openvoyah.controls/org.openvoyah.controls.LocalNavigationReceiver');
-    assert.deepEqual(route.extras, {event:'route', road:'Main Street', nextRoad:'Second Avenue', meters:250});
-    assert.deepEqual(route.types, {event:'java.lang.String', road:'java.lang.String', nextRoad:'java.lang.String', meters:'int'});
+    assert.deepEqual(route.extras, {event:'route', road:'Main Street', nextRoad:'Second Avenue', meters:250, routeObservedAt:10_000});
+    assert.deepEqual(route.types, {event:'java.lang.String', road:'java.lang.String', nextRoad:'java.lang.String', meters:'int',
+        routeObservedAt:'long'});
     h.update(navigation());
     assert.equal(h.broadcasts.length, 1);
     for (const state of ['START', 'SIMULATING']) h.update(navigation({state, meters:240}));
     assert.equal(h.broadcasts.length, 2);
     for (const info of [navigation({state:'IDLE'}), navigation({state:null}), null]) assert.equal(h.update(info), 'oem result');
     assert.equal(h.broadcasts.length, 3);
-    assert.deepEqual(h.broadcasts[2].extras, {event:'end'});
+    assert.deepEqual(h.broadcasts[2].extras, {event:'end', routeObservedAt:10_000});
     h.update(navigation());
     assert.deepEqual(h.broadcasts.map(intent => intent.extras.event), ['route', 'route', 'end', 'route']);
     assert.equal(h.originalCalls, 8);
@@ -91,8 +105,8 @@ test('an unconvertible distance is left out and reported while the route is stil
     const boxed = {valueOf() { throw Error('valueOf(): argument count of 0 does not match any of: private'); }};
     for (const road of ['First', 'Second']) h.update(navigation({road, meters:boxed}));
     assert.deepEqual(h.broadcasts.map(intent => intent.extras), [
-        {event:'route', road:'First', nextRoad:'Second Avenue'},
-        {event:'route', road:'Second', nextRoad:'Second Avenue'},
+        {event:'route', road:'First', nextRoad:'Second Avenue', routeObservedAt:10_000},
+        {event:'route', road:'Second', nextRoad:'Second Avenue', routeObservedAt:10_000},
     ]);
     assert.deepEqual(h.logs.filter(line => line.startsWith('OVC_NAVIGATION_ERROR')),
         ['OVC_NAVIGATION_ERROR stage=distance kind=Error']);
@@ -128,6 +142,28 @@ test('a failing getter or refused broadcast still returns the OEM result and is 
 test('a missing cluster service is reported by class and installs nothing', () => {
     const h = harness({missing:SERVICE});
     assert.deepEqual(h.logs, ['OVC_NAVIGATION_ERROR stage=install kind=ClassNotFoundException']);
+});
+
+test('an unchanged active route stays live without OEM callbacks, and ending it removes the heartbeat', () => {
+    const h = harness({config: {schema: 1, driverNavigation: 'a'.repeat(32)}, at: 10_000});
+    assert.equal(h.activeTimers, 0);
+    h.update(navigation());
+    assert.equal(h.activeTimers, 1);
+    h.tick(12_999);
+    assert.equal(h.broadcasts.length, 1);
+    h.tick(13_000);
+    h.tick(16_000);
+    assert.equal(h.originalCalls, 1);
+    const [first, second] = h.broadcasts.slice(1);
+    assert.deepEqual(first.extras, {event:'route', road:'Main Street', nextRoad:'Second Avenue', meters:250,
+        routeObservedAt:13_000, routeHeartbeat:1});
+    assert.equal(second.extras.routeObservedAt, 16_000);
+    assert.equal('driverToken' in second.extras, false);
+    h.update(navigation({state: 'IDLE'}));
+    assert.equal(h.broadcasts.at(-1).extras.event, 'end');
+    assert.equal(h.activeTimers, 0);
+    h.tick(50_000);
+    assert.equal(h.broadcasts.length, 4);
 });
 
 test('only callbacks renew real guidance, and simulation, end and restore invalidate it', () => {

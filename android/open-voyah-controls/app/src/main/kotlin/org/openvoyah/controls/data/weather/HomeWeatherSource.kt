@@ -42,8 +42,9 @@ class HomeWeatherUnavailable(val reason: String) : IOException(reason)
  * last one Android knows (rounded to about 1 km before it leaves the car), else the city from the settings.
  */
 class HomeWeatherSource(private val context: Context) {
-    fun read(now: Long = System.currentTimeMillis()): HomeWeatherReading {
-        val (latitude, longitude) = position() ?: throw HomeWeatherUnavailable("no_location")
+    fun read(now: Long = System.currentTimeMillis(), city: String = HomeWeatherPreferences(context).city): HomeWeatherReading {
+        checkInterrupted()
+        val (latitude, longitude) = position(city) ?: throw HomeWeatherUnavailable("no_location")
         val current = get(HomeWeather.forecastUrl(latitude, longitude)).getJSONObject("current")
         val condition = WeatherCondition.fromWmo(current.getInt("weather_code"))
             ?: throw HomeWeatherUnavailable("unknown_condition")
@@ -53,7 +54,10 @@ class HomeWeatherSource(private val context: Context) {
         val aqi = try {
             get(HomeWeather.airQualityUrl(latitude, longitude)).optJSONObject("current")
                 ?.takeIf { it.has("us_aqi") && !it.isNull("us_aqi") }?.getInt("us_aqi")
+        } catch (interrupted: InterruptedException) {
+            throw interrupted
         } catch (_: Exception) { null }
+        checkInterrupted()
         return HomeWeatherReading(condition, HomeWeather.temperature(temperature), HomeWeather.airQualityLevel(aqi), now)
     }
 
@@ -67,9 +71,8 @@ class HomeWeatherSource(private val context: Context) {
         .put("fetchedAt", reading.fetchedAt)
         .toString()
 
-    private fun position(): Pair<Double, Double>? {
+    private fun position(city: String): Pair<Double, Double>? {
         (lastKnown() ?: currentFix())?.let { return it.latitude to it.longitude }
-        val city = HomeWeatherPreferences(context).city
         if (city.isEmpty()) return null
         val results = get(HomeWeather.geocodeUrl(city, UiText.language())).optJSONArray("results")
         val first = results?.optJSONObject(0) ?: throw HomeWeatherUnavailable("city_not_found")
@@ -90,6 +93,7 @@ class HomeWeatherSource(private val context: Context) {
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         val providers = try { manager.getProviders(true) } catch (_: SecurityException) { return null }
         for (provider in providers.filter { it != LocationManager.PASSIVE_PROVIDER }.sortedBy { it != LocationManager.NETWORK_PROVIDER }) {
+            checkInterrupted()
             val latch = CountDownLatch(1)
             val result = AtomicReference<Location?>()
             val cancel = CancellationSignal()
@@ -98,9 +102,9 @@ class HomeWeatherSource(private val context: Context) {
                     result.set(location)
                     latch.countDown()
                 }
-                if (!latch.await(20, TimeUnit.SECONDS)) cancel.cancel()
+                if (latch.await(20, TimeUnit.SECONDS)) result.get()?.let { return it }
             } catch (_: SecurityException) { return null }
-            result.get()?.let { return it }
+            finally { cancel.cancel() }
         }
         return null
     }
@@ -109,6 +113,7 @@ class HomeWeatherSource(private val context: Context) {
         .any { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     private fun get(url: String): JSONObject {
+        checkInterrupted()
         val connection = URL(url).openConnection() as HttpsURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
@@ -142,10 +147,15 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     while (true) {
+        checkInterrupted()
         val read = read(buffer)
         if (read < 0) break
         out.write(buffer, 0, read)
         if (out.size() > limit) throw IOException("Response too large")
     }
     return out.toByteArray()
+}
+
+private fun checkInterrupted() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException()
 }

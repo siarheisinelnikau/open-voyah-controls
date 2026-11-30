@@ -2,6 +2,9 @@ package org.openvoyah.controls;
 
 import android.app.Application;
 import android.content.res.Configuration;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import org.openvoyah.controls.core.display.DisplayEventBus;
 import org.openvoyah.controls.data.settings.LocalSettingsArchive;
 import org.openvoyah.controls.diagnostics.ControlsLog;
@@ -12,7 +15,8 @@ import org.openvoyah.controls.platform.voice.SpeechModels;
 
 /** Process entry: diagnostics come first so the recovery of an interrupted settings restore is already recorded. */
 public final class ControlsApplication extends Application {
-    private final DisplayEventBus displayEvents = new DisplayEventBus();
+    private final Handler displayQueue = new Handler(Looper.getMainLooper());
+    private final DisplayEventBus displayEvents = new DisplayEventBus(SystemClock::elapsedRealtime, displayQueue::postDelayed);
 
     DisplayEventBus displayEvents() { return displayEvents; }
 

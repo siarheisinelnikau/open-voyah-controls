@@ -38,6 +38,7 @@ import org.openvoyah.controls.platform.apps.PanelIcons;
 import org.openvoyah.controls.domain.permissions.ActionCatalog;
 import org.openvoyah.controls.diagnostics.ControlsLog;
 import org.openvoyah.controls.platform.boot.RecoveryJobs;
+import org.openvoyah.controls.platform.navigation.NavigationBroadcast;
 
 /** Coordinates injected agents, their configuration and recovery. */
 public final class FridaBridge {
@@ -528,6 +529,7 @@ public final class FridaBridge {
         boolean windowRestored = releaseWindowLocked();
         if (!panelRestored || !windowRestored) recordVisualRecovery();
         command(stopCommand(CHANNELS));
+        NavigationBroadcast.clearFeed(context);
         clearRetiredApolloConfig();
         panelRestored &= stoppedVisualSession("");
         windowRestored &= stoppedVisualSession("/window");
@@ -748,6 +750,7 @@ public final class FridaBridge {
                         if (channel.equals("window")) restored = releaseWindowLocked();
                         if (!restored) recordVisualRecovery();
                         command(stopCommand("/" + channel));
+                        if (channel.equals("navigation")) NavigationBroadcast.clearFeed(context);
                         if (channel.equals("window")) {
                             restored &= stoppedVisualSession("/window");
                             if (!restored) recordVisualRecovery();
@@ -1617,12 +1620,17 @@ public final class FridaBridge {
             command("am start --user 0 -n " + NAVIGATOR_WIDGET_SETTINGS + " --ei appWidgetId " + id + " >/dev/null");
         }
     }
-    /** Weather for the launcher's home card (see HomeWeatherSource.payload); kept across reboots, aged out by the agent. */
-    /** False while the agents are not configured, so the caller can try again later. */
+    /** Weather for the launcher's home card, kept across reboots and aged out by the agent. */
     public boolean publishHomeWeather(String payload) throws IOException {
+        return publishHomeWeather(payload, () -> true);
+    }
+
+    /** False when the reading is stale or the agents are not configured. */
+    public boolean publishHomeWeather(String payload, BooleanSupplier isCurrent) throws IOException {
         synchronized (IO_LOCK) {
-            if (!runtimeConfigured()) return false;
+            if (!isCurrent.getAsBoolean() || !runtimeConfigured()) return false;
             requireRoot();
+            if (!isCurrent.getAsBoolean()) return false;
             command(activationGuard() + "settings put global " + HOME_WEATHER + " " + quote(payload));
             return true;
         }
@@ -1661,6 +1669,7 @@ public final class FridaBridge {
                 boolean windowsRestored = releaseWindowLocked();
                 if (!iconsRestored || !windowsRestored) recordVisualRecovery();
                 command(stopCommand(CHANNELS));
+                NavigationBroadcast.clearFeed(context);
                 clearRetiredApolloConfig();
                 iconsRestored &= stoppedVisualSession("");
                 windowsRestored &= stoppedVisualSession("/window");

@@ -3,6 +3,7 @@ import { createPanelConfigReader, driverNavigationToken } from './driver-navigat
 
 const APP = 'org.openvoyah.controls';
 const NAVIGATION = APP + '.action.NAVIGATION_EVENT';
+const PREVIEW_HEARTBEAT_MS = 3000;
 
 export function sendNavigation(Java, context, fields) {
     const Intent = Java.use('android.content.Intent');
@@ -11,7 +12,7 @@ export function sendNavigation(Java, context, fields) {
     for (const [name, value] of Object.entries(fields)) {
         if (typeof value === 'string') intent.putExtra.overload('java.lang.String', 'java.lang.String').call(intent, name, value.slice(0, 120));
         if (Number.isInteger(value)) {
-            const type = name === 'driverObservedAt' ? 'long' : 'int';
+            const type = name === 'driverObservedAt' || name === 'routeObservedAt' ? 'long' : 'int';
             intent.putExtra.overload('java.lang.String', type).call(intent, name, value);
         }
     }
@@ -34,18 +35,39 @@ export function installNavigationObserver(Java, report = createReporter('OVC_NAV
             if (!app) return setTimeout(() => installNavigationObserver(Java, report), 2000);
             const Cluster = Java.use('com.qinggan.cluster.service.InstrumentClusterService$ClusterManagerService');
             const update = Cluster.updateNaviInfo.overload('com.qinggan.cluster.info.NaviInfo');
+            const Clock = Java.use('android.os.SystemClock');
+            const elapsed = () => Number(Clock.elapsedRealtime());
             let readDriver = () => null;
-            let elapsed = () => -1;
             try {
                 if (Java.use('android.os.Build$VERSION').SDK_INT.value === 30) {
                     const readConfig = createPanelConfigReader(Java);
-                    const Clock = Java.use('android.os.SystemClock');
                     readDriver = () => driverNavigationToken(readConfig(app));
-                    elapsed = () => Number(Clock.elapsedRealtime());
                 }
             } catch (error) { report('driver_config', error); }
             let previous = '';
+            let previewRoute = null, previewTimer = null, lastPreview = -1;
             let lastToken = null, lastGuiding = false, lastPublished = -1;
+
+            // The OEM may leave a steady maneuver unchanged. This lease tracks the observer's liveness, and ends
+            // with the native route or the agent. It does not renew the driver card's callback freshness lease.
+            function watchPreview(fields) {
+                previewRoute = fields?.event === 'route' ? fields : null;
+                if (previewRoute === null) {
+                    if (previewTimer !== null) clearInterval(previewTimer);
+                    previewTimer = null;
+                } else if (previewTimer === null) {
+                    previewTimer = setInterval(() => Java.perform(() => {
+                        if (previewRoute === null) return;
+                        try {
+                            const at = elapsed();
+                            if (lastPreview >= 0 && at - lastPreview < PREVIEW_HEARTBEAT_MS) return;
+                            sendNavigation(Java, app, {...previewRoute, routeObservedAt: at, routeHeartbeat: 1});
+                            lastPreview = at;
+                        } catch (error) { report('preview_heartbeat', error); }
+                    }), PREVIEW_HEARTBEAT_MS);
+                }
+            }
+
             update.implementation = function (info) {
                 let observed = -1;
                 try { observed = elapsed(); } catch (error) { report('driver_config', error); }
@@ -60,6 +82,7 @@ export function installNavigationObserver(Java, report = createReporter('OVC_NAV
                         nextRoad: String(info.getTurnRoadName() || ''),
                         meters: distance(info.getNextDistance(), report)
                     } : {event: 'end'};
+                    watchPreview(fields);
                     const fingerprint = JSON.stringify(fields);
                     let token = null;
                     try { token = readDriver(); } catch (error) { report('driver_config', error); }
@@ -67,15 +90,20 @@ export function installNavigationObserver(Java, report = createReporter('OVC_NAV
                     const guiding = status === 'GUIDING';
                     const driverUpdate = token !== null && observed >= 0 && observed >= lastPublished &&
                         (token !== lastToken || guiding !== lastGuiding || (guiding && observed - lastPublished >= 1000));
-                    if (fingerprint !== previous || driverUpdate) {
-                        sendNavigation(Java, app, driverUpdate ? {...fields, driverToken: token,
-                            driverObservedAt: observed, driverGuiding: guiding ? 1 : 0,
-                            driverOnly: fingerprint === previous ? 1 : 0} : fields);
-                        previous = fingerprint;
+                    const previewUpdate = fingerprint !== previous;
+                    if (previewUpdate || driverUpdate) {
+                        const at = previewUpdate && observed >= 0 ? Math.max(observed, lastPreview) : -1;
+                        const preview = at >= 0 ? {...fields, routeObservedAt: at} : fields;
+                        sendNavigation(Java, app, driverUpdate ? {...preview, driverToken: token,
+                            driverObservedAt: observed, driverGuiding: guiding ? 1 : 0, driverOnly: previewUpdate ? 0 : 1} : preview);
+                        if (previewUpdate) { previous = fingerprint; lastPreview = at; }
                         if (driverUpdate) { lastToken = token; lastGuiding = guiding; lastPublished = observed; }
                     }
                     if (token === null) lastToken = null;
-                } catch (error) { report('event', error); }
+                } catch (error) {
+                    watchPreview(null);
+                    report('event', error);
+                }
                 return result;
             };
             console.log('OVC_NAVIGATION_READY');
