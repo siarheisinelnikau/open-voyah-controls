@@ -14,9 +14,14 @@ def signingVariables = [
 def releaseSigner = signingVariables.collectEntries { name, variable ->
     [(name): providers.environmentVariable(variable).getOrNull()]
 }
+def unsignedRelease = providers.gradleProperty('ovc.unsignedRelease').getOrElse('false') == 'true'
 def signingReady = releaseSigner.values().every { it != null && !it.isEmpty() }
-def releasePin = releaseSigner.certificate?.toLowerCase(Locale.ROOT)
+def releasePin = unsignedRelease ? rootProject.file('release/certificate.sha256').text.trim() :
+    releaseSigner.certificate?.toLowerCase(Locale.ROOT)
 def validReleasePin = releasePin != null && (releasePin ==~ /[0-9a-f]{64}/)
+if (unsignedRelease && !validReleasePin) {
+    throw new GradleException('release/certificate.sha256 must contain the production Android certificate SHA-256.')
+}
 def kitPin = providers.environmentVariable('OPEN_VOYAH_KIT_PUBLIC_KEY_HEX').getOrElse('')
 if (!kitPin.isEmpty() && !(kitPin ==~ /04[0-9a-f]{128}/)) {
     throw new GradleException('OPEN_VOYAH_KIT_PUBLIC_KEY_HEX must be a lowercase uncompressed P-256 public key.')
@@ -115,8 +120,8 @@ android {
         applicationId 'org.openvoyah.controls'
         minSdk 28
         targetSdk 35
-        versionCode 26
-        versionName '0.20.3'
+        versionCode 27
+        versionName '0.20.4'
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
         buildConfigField 'String', 'RELEASE_CERT_SHA256', '"' + (validReleasePin ? releasePin : '') + '"'
         buildConfigField 'String', 'KIT_PUBLIC_KEY_HEX', '"' + kitPin + '"'
@@ -127,7 +132,7 @@ android {
         buildConfigField 'String', 'GIT_COMMIT', '"' + gitCommit + '"'
     }
     signingConfigs {
-        if (signingReady && validReleasePin) {
+        if (!unsignedRelease && signingReady && validReleasePin) {
             production {
                 storeFile = file(releaseSigner.store)
                 storePassword = releaseSigner.storePassword
@@ -161,7 +166,7 @@ android {
         }
         release {
             minifyEnabled false
-            if (signingReady && validReleasePin) signingConfig signingConfigs.production
+            if (!unsignedRelease && signingReady && validReleasePin) signingConfig signingConfigs.production
         }
     }
     lint { abortOnError true }
@@ -230,7 +235,9 @@ def verifyReleaseSigning = tasks.register('verifyReleaseSigning') {
         }
     }
 }
-tasks.matching { it.name == 'preReleaseBuild' }.configureEach { dependsOn verifyReleaseSigning }
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    if (!unsignedRelease) dependsOn verifyReleaseSigning
+}
 
 tasks.register('compileFridaHook', Exec) {
     workingDir rootProject.projectDir

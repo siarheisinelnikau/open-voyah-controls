@@ -6,6 +6,12 @@ For VOYAH FREE 318 H97D, preview the cockpit layout at the central display's pub
 
 ## Prepare a signed release
 
+Run **Android release** from `main` in GitHub Actions after updating the Android version and adding its release notes. The workflow tests and builds an unsigned APK, signs it with the existing production PKCS#12 key, verifies its package, version, alignment and [certificate fingerprint](../release/certificate.sha256), then tags the tested commit and publishes the signed APK and its SHA-256 checksum.
+
+Store `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` as encrypted secrets in the `android-release` environment, with deployments restricted to `main`. The signing step is the only step that receives those values. Keep a separate encrypted recovery copy of the keystore and retain its recovery passphrase separately.
+
+### Local signing
+
 Set the following variables in the local release environment. Keep the keystore and its passwords in the release secret store. The certificate fingerprint is public and must agree with the one pinned in the Windows installer.
 
 | Variable | Value |
