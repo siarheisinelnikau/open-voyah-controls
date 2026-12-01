@@ -59,7 +59,7 @@ internal suspend fun observePlaybackComfort(
     val media = ComfortMediaTransport(app)
     val doorEdge = DriverDoorPauseEdge()
     var lastInteractive: Boolean? = null
-    var pause = ComfortMediaTransport.PauseAttempt()
+    val pause = PlaybackPauseSession<ComfortMediaTransport.Receipt>()
     val observedDoor = if (settings.pauseOnDriverDoor) telemetry else flowOf(null)
     combine(interactive, observedDoor) { screenOn, vehicle -> screenOn to vehicle }.collect { (screenOn, vehicle) ->
         val previous = lastInteractive
@@ -68,21 +68,18 @@ internal suspend fun observePlaybackComfort(
             screenOn == false -> {
                 doorEdge.reset()
                 if (previous == true && settings.restoreAfterSleep) {
-                    val receipt = pause.receipt
-                    if (!pause.requested || (receipt != null && !media.remainsPaused(receipt))) {
-                        pause = media.pause { !power.isInteractive && currentSettings() }
+                    pause.sleep(media::remainsPaused) {
+                        media.pause { !power.isInteractive && currentSettings() }.receipt
                     }
                 }
             }
             screenOn == true && previous == false -> {
-                val receipt = pause.receipt
-                pause = ComfortMediaTransport.PauseAttempt()
+                val receipt = pause.takeForWake()
                 if (settings.restoreAfterSleep && receipt != null) {
                     media.resume(receipt) { power.isInteractive && currentSettings() }
                 }
             }
             screenOn == true && vehicle != null && doorEdge.opened(vehicle, SystemClock.elapsedRealtimeNanos()) -> {
-                if (pause.requested && pause.receipt == null) return@collect
                 val session = VehicleTelemetrySession(vehicle)
                 val door = vehicle.doors[VehicleDoor.DRIVER]
                 val attempt = media.pause {
@@ -92,8 +89,23 @@ internal suspend fun observePlaybackComfort(
                         door?.value == VehicleDoorState.OPEN && door == latest.doors[VehicleDoor.DRIVER] &&
                         door.isFreshFor(latest, now, maxAgeMillis = 1_500) && latest.isStationary(now)
                 }
-                if (attempt.requested) pause = attempt
+                pause.recordDoorPause(attempt.requested, attempt.receipt)
             }
         }
     }
+}
+
+/** Holds only confirmed pauses that can authorize a later resume. */
+internal class PlaybackPauseSession<R : Any> {
+    private var receipt: R? = null
+
+    fun recordDoorPause(requested: Boolean, confirmed: R?) {
+        if (requested) receipt = confirmed
+    }
+
+    suspend fun sleep(remainsPaused: (R) -> Boolean, requestPause: suspend () -> R?) {
+        if (receipt?.let(remainsPaused) != true) receipt = requestPause()
+    }
+
+    fun takeForWake(): R? = receipt.also { receipt = null }
 }

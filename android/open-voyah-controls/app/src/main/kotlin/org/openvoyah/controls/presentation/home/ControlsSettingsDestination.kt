@@ -29,16 +29,19 @@ import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
 import org.openvoyah.controls.data.frida.FridaPanelControls
 import org.openvoyah.controls.data.settings.SettingsStore
+import org.openvoyah.controls.platform.display.PassengerWorkspaceLauncher
 import org.openvoyah.controls.presentation.apps.AppGridSettingsSection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import org.openvoyah.controls.presentation.apps.AppGridPart
 import org.openvoyah.controls.presentation.display.WindowSettingsControls
+import org.openvoyah.controls.presentation.display.PassengerWorkspaceSettingsEntry
 import org.openvoyah.controls.presentation.firmware.FirmwareSection
 import org.openvoyah.controls.presentation.maintenance.FirmwarePart
 import org.openvoyah.controls.presentation.settings.DuckingSettings
 import org.openvoyah.controls.presentation.settings.MediaAccessSettings
 import org.openvoyah.controls.presentation.settings.SettingsHub
+import org.openvoyah.controls.presentation.settings.SettingsSearchCapabilities
 import org.openvoyah.controls.presentation.settings.SettingsPartId
 import org.openvoyah.controls.presentation.settings.SettingsSection
 import org.openvoyah.controls.presentation.settings.SettingsSectionPage
@@ -49,8 +52,11 @@ import org.openvoyah.controls.presentation.theme.CockpitSection
 import org.openvoyah.controls.presentation.navigation.ControlsRoute
 import org.openvoyah.controls.presentation.theme.CockpitChoice
 import org.openvoyah.controls.presentation.theme.CockpitDetail
+import org.openvoyah.controls.presentation.theme.CockpitFeedback
 import org.openvoyah.controls.presentation.theme.CockpitIcon
 import org.openvoyah.controls.presentation.theme.CockpitReveal
+import org.openvoyah.controls.presentation.voice.VoiceCatalogAction
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 /**
  * Settings and its sections built from parts ([ControlsRoute.SETTINGS], [ControlsRoute.BUTTONS] and the section
@@ -61,9 +67,11 @@ internal fun ControlsSettingsDestination(
     route: ControlsRoute,
     focus: String?,
     focusRequest: Long,
+    resetSectionScroll: Boolean,
     back: () -> Unit,
     open: (ControlsRoute) -> Unit,
     openPart: (ControlsRoute, String?) -> Unit,
+    openVoiceCatalog: (VoiceCatalogLink) -> Unit,
     appearance: AppearanceViewModel,
     onPaletteSelected: () -> Unit,
     vehicleReport: () -> Unit,
@@ -121,6 +129,12 @@ internal fun ControlsSettingsDestination(
         }
     }
     val go: (ControlsRoute) -> Unit = { coordinator.open(it, open) }
+    val goPart: (SettingsPartId) -> Unit = { part ->
+        coordinator.open(part.section.route) { openPart(it, part.name) }
+    }
+    val openVoice: (VoiceCatalogLink) -> Unit = { link ->
+        coordinator.open(ControlsRoute.VOICE_CATALOG) { openVoiceCatalog(link) }
+    }
     val updateRow: @Composable () -> Unit = {
         CockpitReveal(candidate != null) {
             (candidate ?: lastCandidate)?.let { shown ->
@@ -133,7 +147,13 @@ internal fun ControlsSettingsDestination(
     if (section == null) {
         CockpitDetail(UiText.get(R.string.cockpit_settings), null, back) {
             updateRow()
-            SettingsHub { target, part -> coordinator.open(target) { openPart(it, part) } }
+            SettingsHub(SettingsSearchCapabilities(
+                factoryHomeCards = !state.available || state.navigatorHomeCardSupported,
+                homeCardActivity = !state.available || state.homeCardActivitySupported,
+                driverNavigator = !state.available || state.driverNavigatorSupported,
+                passengerWorkspace = PassengerWorkspaceLauncher.supported(),
+                navBarTitles = state.panels.map(PanelRow::title),
+            )) { target, part -> coordinator.open(target) { openPart(it, part) } }
         }
         return
     }
@@ -145,7 +165,25 @@ internal fun ControlsSettingsDestination(
                 AppearanceSettings(look, AppearancePart.WALLPAPER, changeLook)
             },
             settingsPart(SettingsPartId.HOME_CARDS) { AppGridSettingsSection(AppGridPart.CARDS) },
-            settingsPart(SettingsPartId.HOME_FACTORY) { HomeFactoryScreen(state, coordinator) },
+            settingsPart(SettingsPartId.HOME_FACTORY_NAVIGATION) { HomeFactoryNavigation(state, coordinator, openVoice) },
+            settingsPart(SettingsPartId.HOME_FACTORY) { HomeFactoryCards(state, coordinator, openVoice) },
+        )
+        SettingsSection.DRIVER_DISPLAY -> listOf(
+            settingsPart(SettingsPartId.DRIVER_MEDIA) {
+                HomeDriverMedia(state, coordinator, mediaAccess = { goPart(SettingsPartId.SOUND_MEDIA) }, openVoice = openVoice)
+            },
+            settingsPart(SettingsPartId.DRIVER_NAVIGATION) {
+                HomeDriverNavigation(state, coordinator, navigationFeed = { goPart(SettingsPartId.WINDOWS_DISPLAYS) },
+                    openVoice = openVoice)
+            },
+            settingsPart(SettingsPartId.DRIVER_LANGUAGE) { embed(ControlsRoute.CLUSTER) },
+        )
+        SettingsSection.NAV_BAR -> listOf(
+            settingsPart(SettingsPartId.NAV_BAR_ASSIGNMENTS) {
+                HomeNavBar(state, coordinator, openVoice)
+                HomeActionRow(UiText.get(R.string.settings_nav_window_insets), UiText.get(R.string.settings_section_windows),
+                    CockpitIcon.DISPLAY, { goPart(SettingsPartId.WINDOWS_APPS) })
+            },
         )
         SettingsSection.WINDOWS -> listOf(
             settingsPart(SettingsPartId.WINDOWS_APPS) {
@@ -153,15 +191,20 @@ internal fun ControlsSettingsDestination(
                 CockpitSection(UiText.get(R.string.settings_app_scale_title), CockpitIcon.DISPLAY) {
                     WindowSettingsControls()
                     Text(UiText.get(R.string.settings_app_scale_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    VoiceCatalogAction(VoiceCatalogLink.SPLIT, R.string.voice_link_split, openVoice)
+                }
+            },
+            settingsPart(SettingsPartId.WINDOWS_PASSENGER) {
+                CockpitSection(UiText.get(R.string.settings_part_passenger_display), CockpitIcon.DISPLAY) {
+                    if (PassengerWorkspaceLauncher.supported()) PassengerWorkspaceSettingsEntry()
+                    else CockpitFeedback(UiText.get(R.string.passenger_workspace_unavailable))
                 }
             },
             settingsPart(SettingsPartId.WINDOWS_DISPLAYS) { embed(ControlsRoute.DISPLAY) },
         )
         SettingsSection.BUTTONS -> listOf(
-            settingsPart(SettingsPartId.BUTTONS_PANEL) { HomePanel(state, coordinator) },
             settingsPart(SettingsPartId.BUTTONS_HARDWARE) { HomeHardwareButtons(state, coordinator) },
             settingsPart(SettingsPartId.BUTTONS_STEERING) { HomeSteering(state, coordinator) },
-            settingsPart(SettingsPartId.BUTTONS_DOCK) { embed(ControlsRoute.QUICK_ACTIONS) },
         )
         SettingsSection.SOUND -> listOf(
             settingsPart(SettingsPartId.SOUND_STARTUP) {
@@ -172,6 +215,7 @@ internal fun ControlsSettingsDestination(
             settingsPart(SettingsPartId.SOUND_MEDIA) {
                 // The multimedia restart lives beside the system reboot; this is only a way there.
                 MediaAccessSettings {
+                    VoiceCatalogAction(VoiceCatalogLink.MEDIA, R.string.voice_link_media, openVoice)
                     CockpitChoice(UiText.get(R.string.system_restart_media), UiText.get(R.string.settings_media_restart_link)) {
                         coordinator.open(ControlsRoute.SYSTEM) { openPart(it, SettingsPartId.SYSTEM_ABOUT.name) }
                     }
@@ -196,7 +240,6 @@ internal fun ControlsSettingsDestination(
             settingsPart(SettingsPartId.LANGUAGE_FACTORY) {
                 embed(ControlsRoute.TEXT_OVERLAYS)
                 FirmwareSection(FirmwarePart.TRANSLATION)
-                embed(ControlsRoute.CLUSTER)
             },
         )
         SettingsSection.SYSTEM -> listOf(
@@ -248,10 +291,10 @@ internal fun ControlsSettingsDestination(
             settingsPart(SettingsPartId.AUTOMATION_RULES) { embed(ControlsRoute.CONDITIONAL_RULES) },
             settingsPart(SettingsPartId.AUTOMATION_CLIMATE) { embed(ControlsRoute.SEASONAL_CLIMATE) },
         )
-        // Voice is a page of its own and never reaches this destination.
-        SettingsSection.VOICE -> emptyList()
+        SettingsSection.VOICE, SettingsSection.DOCK -> error("Standalone settings route: ${section.route}")
     }
-    SettingsSectionPage(UiText.get(section.title), UiText.get(section.summary), back, parts, focus, focusRequest) { key ->
+    SettingsSectionPage(UiText.get(section.title), UiText.get(section.summary), back, parts, focus, focusRequest,
+        resetScroll = resetSectionScroll) { key ->
         VisibleSettingsPart.show(route, key)
     }
 }

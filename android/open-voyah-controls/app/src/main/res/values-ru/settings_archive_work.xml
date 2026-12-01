@@ -1,4 +1,8 @@
 <resources>
+    <string name="settings_archive_review_action_permissions">Разрешения на действия будут заменены. Действия, которых нет в копии, станут разрешёнными.</string>
+    <string name="settings_archive_review_vehicle_automation">Сценарии автомобиля будут заменены. Включённые сценарии могут менять работу фар или запоминать режим движения.</string>
+    <string name="settings_archive_review_seasonal_climate">Настройки сезонного климата будут заменены. Включённые профили могут автоматически управлять климатом, обогревом и вентиляцией сидений.</string>
+    <string name="settings_archive_review_conditional_rules">Правила «Если — тогда» будут заменены. Включённые правила могут запускать сценарии при выполнении условий.</string>
     <string name="settings_archive_exporting">Сохранение полной резервной копии настроек…</string>
     <string name="settings_archive_reading">Чтение и проверка файла настроек…</string>
     <string name="settings_archive_applying">Восстановление настроек и обновление активных функций. Подождите…</string>

@@ -8,6 +8,7 @@ import org.openvoyah.controls.presentation.theme.CockpitIcon
 
 internal enum class VoiceGuideCategory(val title: Int, val summary: Int, val icon: CockpitIcon) {
     APPS(R.string.voice_guide_group_apps, R.string.voice_guide_group_apps_summary, CockpitIcon.APPS),
+    NAVIGATION(R.string.voice_guide_group_navigation, R.string.voice_guide_group_navigation_summary, CockpitIcon.DISPLAY),
     MEDIA(R.string.voice_guide_group_media, R.string.voice_guide_group_media_summary, CockpitIcon.PLAY),
     CLIMATE(R.string.voice_guide_group_climate, R.string.voice_guide_group_climate_summary, CockpitIcon.CLIMATE),
     SEATS(R.string.voice_guide_group_seats, R.string.voice_guide_group_seats_summary, CockpitIcon.CAR),
@@ -177,7 +178,7 @@ private val commandGuides = mapOf(
     "MediaPlay" to CommandGuide(VoiceGuideCategory.MEDIA, R.string.voice_effect_media_play, CommandRequirement.MEDIA),
     "MediaPrevious" to CommandGuide(VoiceGuideCategory.MEDIA, R.string.voice_effect_media_previous, CommandRequirement.MEDIA),
     "Music" to CommandGuide(VoiceGuideCategory.APPS, R.string.voice_effect_music, CommandRequirement.APP),
-    "Navigator" to CommandGuide(VoiceGuideCategory.APPS, R.string.voice_effect_navigator, CommandRequirement.APP),
+    "Navigator" to CommandGuide(VoiceGuideCategory.NAVIGATION, R.string.voice_effect_navigator, CommandRequirement.APP),
     "OffroadMode" to CommandGuide(VoiceGuideCategory.DRIVING, R.string.voice_effect_offroad_mode, CommandRequirement.VEHICLE),
     "OpenAllWindowCommand" to CommandGuide(VoiceGuideCategory.WINDOWS, R.string.voice_effect_open_all_window_command, CommandRequirement.VEHICLE),
     "OpenDriverWindowCommand" to CommandGuide(VoiceGuideCategory.WINDOWS, R.string.voice_effect_open_driver_window_command, CommandRequirement.VEHICLE),
@@ -197,7 +198,7 @@ private val commandGuides = mapOf(
     "RebootTbox" to CommandGuide(VoiceGuideCategory.VEHICLE, R.string.voice_effect_reboot_tbox, CommandRequirement.VEHICLE),
     "RemoveLike" to CommandGuide(VoiceGuideCategory.MEDIA, R.string.voice_effect_remove_like, CommandRequirement.RATING),
     "RestartMusic" to CommandGuide(VoiceGuideCategory.APPS, R.string.voice_effect_restart_music, CommandRequirement.RESTART),
-    "RestartNavigator" to CommandGuide(VoiceGuideCategory.APPS, R.string.voice_effect_restart_navigator, CommandRequirement.RESTART),
+    "RestartNavigator" to CommandGuide(VoiceGuideCategory.NAVIGATION, R.string.voice_effect_restart_navigator, CommandRequirement.RESTART),
     "SaveMode" to CommandGuide(VoiceGuideCategory.DRIVING, R.string.voice_effect_save_mode, CommandRequirement.VEHICLE),
     "SaveModeWithSOC" to CommandGuide(VoiceGuideCategory.DRIVING, R.string.voice_effect_save_mode_with_soc, CommandRequirement.VEHICLE),
     "Sentry" to CommandGuide(VoiceGuideCategory.VEHICLE, R.string.voice_effect_sentry, CommandRequirement.PARK),

@@ -27,10 +27,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
+import org.openvoyah.controls.domain.vehicle.HeadlightInputState
 import org.openvoyah.controls.domain.vehicle.automation.VehicleSignalKind
 import org.openvoyah.controls.platform.ui.copyReportToClipboard
-import org.openvoyah.controls.platform.vehicle.automation.vehicleAutomationDiagnosticReport
+import org.openvoyah.controls.platform.vehicle.automation.NativeVehicleDiagnosticState
 import org.openvoyah.controls.platform.vehicle.automation.VehicleWorkflowRuntime
+import org.openvoyah.controls.platform.vehicle.automation.vehicleAutomationDiagnosticReport
 import org.openvoyah.controls.presentation.theme.CockpitAction
 import org.openvoyah.controls.presentation.theme.CockpitAlertDialog
 import org.openvoyah.controls.presentation.theme.CockpitFeedback
@@ -89,8 +91,13 @@ internal fun VehicleDiagnosticsPopup(activity: ComponentActivity, close: () -> U
                 Text(UiText.get(R.string.vehicle_diagnostics_missing).format(
                     telemetry.unavailable.joinToString { UiText.get(it.labelResource()) }),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${telemetry.identity.product} · Android ${telemetry.identity.sdk} · " +
-                    (native.readerState?.name?.lowercase() ?: UiText.get(R.string.vehicle_diagnostics_waiting)),
+                val readerStatus = when (val reader = native.displayedReaderState()) {
+                    null -> UiText.get(R.string.vehicle_diagnostics_waiting)
+                    HeadlightInputState.SUBSCRIBED -> UiText.get(R.string.headlight_sources_subscribed)
+                    HeadlightInputState.DISCONNECTED -> UiText.get(R.string.headlight_sources_disconnected)
+                    else -> reader.name.lowercase()
+                }
+                Text("${telemetry.identity.product} · Android ${telemetry.identity.sdk} · $readerStatus",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 status?.let { CockpitFeedback(UiText.get(it), error = it == R.string.vehicle_diagnostics_failed) }
             }
@@ -102,6 +109,9 @@ internal fun VehicleDiagnosticsPopup(activity: ComponentActivity, close: () -> U
         dismissButton = { CockpitTextAction(UiText.get(R.string.ui_89), close) },
     )
 }
+
+internal fun NativeVehicleDiagnosticState.displayedReaderState(): HeadlightInputState? =
+    if (!connected && readerState == HeadlightInputState.SUBSCRIBED) HeadlightInputState.DISCONNECTED else readerState
 
 private fun VehicleSignalKind.labelResource(): Int = when (this) {
     VehicleSignalKind.GEAR -> R.string.vehicle_signal_gear

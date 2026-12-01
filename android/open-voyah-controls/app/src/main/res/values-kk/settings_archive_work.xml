@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_archive_review_action_permissions">Әрекет рұқсаттары ауыстырылады. Көшірмеде көрсетілмеген әрекеттерге рұқсат беріледі.</string>
+    <string name="settings_archive_review_vehicle_automation">Автомобиль сценарийлері ауыстырылады. Қосылған сценарийлер фаралардың жұмысын өзгерте алады немесе қозғалыс режимін есте сақтай алады.</string>
+    <string name="settings_archive_review_seasonal_climate">Маусымдық климат баптаулары ауыстырылады. Қосылған профильдер климатты, орындықтарды жылытуды немесе желдетуді автоматты түрде реттей алады.</string>
+    <string name="settings_archive_review_conditional_rules">«Егер — онда» ережелері ауыстырылады. Шарттар орындалса, қосылған ережелер сценарийлерді іске қоса алады.</string>
     <string name="settings_archive_exporting">"Барлық баптаулардың резервтік көшірмесін сақтау..."</string>
     <string name="settings_archive_reading">"Оқу және баптау файлын тексеру..."</string>
     <string name="settings_archive_applying">"Қалыптарды қалпына келтіру және белсенді функцияларды жаңарту."</string>

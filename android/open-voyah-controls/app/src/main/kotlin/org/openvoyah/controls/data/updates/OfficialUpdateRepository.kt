@@ -60,6 +60,7 @@ internal class OfficialUpdateRepository(
     private val directory: File,
     private val http: ReleaseHttp = GitHubReleaseHttp(installedVersion),
     private val checkKits: Boolean = KitSignature.hasPin(BuildConfig.KIT_PUBLIC_KEY_HEX),
+    private val retainedSourcePath: () -> String? = { null },
 ) {
     private val mutable = MutableStateFlow(UpdateCheck())
     val checks = mutable.asStateFlow()
@@ -86,7 +87,9 @@ internal class OfficialUpdateRepository(
                 http.open(ReleasePolicy.CATALOG_URL).use { response ->
                     httpStatus = response.status
                     requireSuccess(response)
-                    if (response.length > MAX_CATALOG_BYTES) throw UpdateException(UpdateProblem.CATALOG)
+                    if (response.length > MAX_CATALOG_BYTES) {
+                        throw UpdateException(UpdateProblem.CATALOG)
+                    }
                     withResponseCancellation(response) {
                         val output = ByteArrayOutputStream()
                         response.input().use { input ->
@@ -183,9 +186,13 @@ internal class OfficialUpdateRepository(
                     throw cancelled
                 } catch (error: Exception) {
                     complete?.delete()
-                    ControlsLog.warn("update_download", error, "problem", (error as? UpdateException)?.problem ?: UpdateProblem.DOWNLOAD,
-                        "http_status", httpStatus)
-                    if (error is UpdateException) throw error
+                    ControlsLog.warn(
+                        "update_download", error, "problem",
+                        (error as? UpdateException)?.problem ?: UpdateProblem.DOWNLOAD, "http_status", httpStatus,
+                    )
+                    if (error is UpdateException) {
+                        throw error
+                    }
                     throw UpdateException(UpdateProblem.DOWNLOAD)
                 } finally {
                     partial.delete()
@@ -198,13 +205,17 @@ internal class OfficialUpdateRepository(
         }
     }
 
-    /** Download requests await this cleanup before creating any live partial files. */
+    /** Runs once before this process creates a download. A failed journal read aborts cleanup. */
     private fun discardInterruptedDownloads() {
         if (!directory.isDirectory) return
         val canonical = directory.canonicalFile
-        directory.listFiles()?.forEach { file ->
-            if (file.name.startsWith("release-") && (file.name.endsWith(".part") || file.name.endsWith(".zip")) && file.isFile &&
-                file.canonicalFile.parentFile == canonical) file.delete()
+        if (canonical.name != directory.name || canonical.parentFile != directory.parentFile?.canonicalFile) return
+        val retained = retainedSourcePath()?.let(::File)
+        if (retained != null && (retained.parentFile != canonical || retained.canonicalFile != retained)) return
+        canonical.listFiles()?.forEach { file ->
+            val release = file.name.startsWith("release-") && file.extension in setOf("part", "zip", "apk")
+            val extractedKit = file.name.startsWith("kit-") && file.extension == "apk"
+            if ((release || extractedKit) && file != retained && file.isFile && file.canonicalFile == file) file.delete()
         }
     }
 

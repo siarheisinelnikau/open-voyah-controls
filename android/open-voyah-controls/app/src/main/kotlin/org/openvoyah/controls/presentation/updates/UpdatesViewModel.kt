@@ -9,8 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.openvoyah.controls.BuildConfig
@@ -30,6 +33,8 @@ import org.openvoyah.controls.platform.updates.UpdateInstallState
 import org.openvoyah.controls.platform.updates.UpdateKitReader
 import org.openvoyah.controls.platform.updates.UpdatePreparation
 import org.openvoyah.controls.platform.updates.UpdateVerifier
+import org.openvoyah.controls.presentation.navigation.ControlsNavigationState
+import org.openvoyah.controls.presentation.navigation.ControlsRoute
 import java.io.File
 
 internal enum class UpdateWork { IDLE, DOWNLOADING, VERIFYING, PREPARING }
@@ -67,6 +72,7 @@ internal class UpdatesViewModel(
     private val repository: OfficialUpdateRepository,
     private val preferences: UpdatePreferences,
     private val verifier: UpdateVerifier,
+    private val navigation: StateFlow<ControlsNavigationState>,
     private val installer: UpdateInstallPort? = null,
     private val kitReader: UpdateKitReader = UpdateKitReader(),
 ) : ViewModel() {
@@ -111,6 +117,7 @@ internal class UpdatesViewModel(
 
     private fun startInstall(candidate: ReleasePolicy.Candidate?) {
         candidate ?: return
+        val visit = navigation.value.takeIf { it.route == ControlsRoute.UPDATES }?.arrival?.number ?: return
         val before = mutable.value
         val port = installer
         if (port == null || verifier.installationProblem != null) {
@@ -122,11 +129,17 @@ internal class UpdatesViewModel(
         if (!available || !mutable.compareAndSet(before, before.copy(work = UpdateWork.DOWNLOADING,
                 problem = null, message = null, cancelled = false, download = DownloadProgress(0, candidate.bytes)))) return
         downloadJob = viewModelScope.launch {
+            val install = coroutineContext.job
+            val routeExit = launch {
+                navigation.first { !it.isUpdateVisit(visit) }
+                install.cancel()
+            }
             var file: File? = null
             var archive: File? = null
             var prepared: PreparedUpdateInstall? = null
-            var commitAttempted = false
+            var handedToInstaller = false
             try {
+                if (!port.hasInstallPermission()) throw UpdateException(UpdateProblem.INSTALL_PERMISSION)
                 val downloaded = repository.download(candidate) { progress -> mutable.update { it.copy(download = progress) } }
                 if (candidate.kit) archive = downloaded else file = downloaded
                 mutable.update { it.copy(work = UpdateWork.VERIFYING) }
@@ -147,22 +160,26 @@ internal class UpdatesViewModel(
                     }
                     is UpdatePreparation.Ready -> prepared = preparation.prepared
                 }
+                routeExit.cancel()
                 ensureActive()
-                // After this boundary, only the durable installer journal can resolve cancellation or process death.
-                commitAttempted = true
-                port.commit(checkNotNull(prepared))
+                val stillOnRoute = { navigation.value.isUpdateVisit(visit) }
+                if (!stillOnRoute()) throw CancellationException("Updates route closed")
+                // The installer owns the verified APK and its cleanup from this point on.
+                handedToInstaller = true
+                port.commit(checkNotNull(prepared), stillOnRoute)
             } catch (cancelled: CancellationException) {
-                if (!commitAttempted) mutable.update { it.copy(cancelled = true) }
+                if (!handedToInstaller) mutable.update { it.copy(cancelled = true) }
                 throw cancelled
             } catch (error: Exception) {
                 mutable.update { it.copy(problem = if (error is UpdateException) error.problem else UpdateProblem.INSTALLATION) }
             } finally {
+                routeExit.cancel()
                 // Keep the whole cleanup together: returning to a cancelled caller between IO calls
                 // can skip the remaining file cleanup and leave a live screen permanently busy.
                 withContext(NonCancellable + Dispatchers.IO) {
                     try {
                         if (archive?.delete() == false) mutable.update { it.copy(problem = it.problem ?: UpdateProblem.STORAGE) }
-                        if (!commitAttempted) {
+                        if (!handedToInstaller) {
                             val token = prepared
                             if (token != null) {
                                 try { port.cancel(token) }
@@ -213,3 +230,6 @@ internal class UpdatesViewModel(
     fun approvalUnavailable(sessionId: Int) { installer?.approvalUnavailable(sessionId) }
     fun installationSettingsUnavailable() { mutable.update { it.copy(problem = UpdateProblem.INSTALL_PERMISSION) } }
 }
+
+private fun ControlsNavigationState.isUpdateVisit(visit: Long): Boolean =
+    route == ControlsRoute.UPDATES && arrival.number == visit

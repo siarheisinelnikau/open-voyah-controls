@@ -106,6 +106,44 @@ class OfficialUpdateRepositoryTest : AndroidTestCase() {
         }
     }
 
+    fun testStartupCleanupPreservesReceiptAndFinishesBeforeAnotherDownload() = runBlocking {
+        withDirectory { directory ->
+            val receipt = File.createTempFile("kit-", ".apk", directory).apply { writeText("receipt APK") }
+            val orphans = listOf("release-" to ".apk", "kit-" to ".apk", "release-" to ".zip", "release-" to ".part")
+                .map { (prefix, suffix) -> File.createTempFile(prefix, suffix, directory) }
+            val unrelated = File(directory, "unrelated.apk").apply { writeText("unrelated") }
+            val bytes = "new APK".toByteArray()
+            val http = object : ReleaseHttp {
+                override fun open(url: String): ReleaseHttp.Response {
+                    assertTrue(orphans.none { it.exists() })
+                    assertEquals("receipt APK", receipt.readText())
+                    return MemoryHttp.response(bytes)
+                }
+            }
+            val repository = OfficialUpdateRepository("0.18.0", directory, http,
+                retainedSourcePath = { receipt.canonicalPath })
+            val first = repository.download(candidate(bytes)) {}
+            val second = repository.download(candidate(bytes)) {}
+            assertEquals("unrelated", unrelated.readText())
+            assertTrue(bytes.contentEquals(first.readBytes()))
+            assertTrue(bytes.contentEquals(second.readBytes()))
+        }
+    }
+
+    fun testUnreadableReceiptLeavesTheCacheUntouched() = runBlocking {
+        withDirectory { directory ->
+            val possibleSource = File.createTempFile("release-", ".apk", directory).apply { writeText("possible receipt APK") }
+            val partial = File.createTempFile("release-", ".part", directory)
+            val bytes = "new APK".toByteArray()
+            val repository = OfficialUpdateRepository("0.18.0", directory, MemoryHttp(bytes),
+                retainedSourcePath = { throw UpdateException(UpdateProblem.STORAGE) })
+            val newFile = repository.download(candidate(bytes)) {}
+            assertEquals("possible receipt APK", possibleSource.readText())
+            assertTrue(partial.exists())
+            assertTrue(bytes.contentEquals(newFile.readBytes()))
+        }
+    }
+
     fun testTruncatedOversizedAndWrongDigestDownloadsRemovePartialFiles() = runBlocking {
         withDirectory { directory ->
             val expected = "verified bytes".toByteArray()

@@ -29,6 +29,7 @@ import org.openvoyah.controls.platform.ui.VehicleSettingsLauncher
 import org.openvoyah.controls.platform.ui.VehicleSettingsDestination as StockVehicleDestination
 import org.openvoyah.controls.platform.vehicle.factoryHeadlightFeedback
 import org.openvoyah.controls.platform.vehicle.automation.VehicleWorkflowRuntime
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 internal const val VEHICLE_SETTINGS_MODEL_KEY = "vehicle.settings.destination"
 
@@ -45,7 +46,7 @@ internal fun ComponentActivity.vehicleSettingsViewModel(
 
 @Composable
 internal fun VehicleSettingsDestination(back: () -> Unit, seatMemory: () -> Unit, serviceReminder: () -> Unit,
-    assistance: () -> Unit, trips: () -> Unit) {
+    assistance: () -> Unit, trips: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit) {
     val context = LocalContext.current
     val activity = remember(context) { context.vehicleSettingsActivity() }
     val launcher = remember(activity) { VehicleSettingsLauncher(activity.applicationContext) }
@@ -102,6 +103,7 @@ internal fun VehicleSettingsDestination(back: () -> Unit, seatMemory: () -> Unit
         },
         assistance = assistance,
         trips = trips,
+        openVoice = { target -> if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) openVoice(target) },
     )
     if (showLightingSources) {
         HeadlightSourcesPopup { showLightingSources = false }

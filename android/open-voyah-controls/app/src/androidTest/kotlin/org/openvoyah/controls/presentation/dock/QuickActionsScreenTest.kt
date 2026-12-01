@@ -1150,7 +1150,7 @@ class QuickActionsScreenTest : InstrumentationTestCase() {
             instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == expectedPackage
         }
         assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-        await("Controls returns to its own settings after Android Back") { hasText(R.string.quick_actions_title) }
+        await("Controls returns to its own settings after Android Back") { hasText(R.string.settings_section_dock) }
         reveal("quickActionsContent", remove) { control(remove) != null }
         click(remove)
         await("The removed shortcut disappears from the bar and storage") {

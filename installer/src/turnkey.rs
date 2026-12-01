@@ -1293,6 +1293,100 @@ mod tests {
         assert!(text.contains("нет проверенного профиля"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn incompatible_native_apk_exits_checks_before_requesting_root_or_rollback() {
+        use std::{fs, process::Command};
+
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let store = device::new_folder(&project.join("target"), "native-abi-fixture").unwrap();
+        let platform = store.join("platform-tools");
+        let build = store.join("build-tools/35.0.0");
+        let java = store.join("jre/bin");
+        fs::create_dir_all(&platform).unwrap();
+        fs::create_dir_all(build.join("lib")).unwrap();
+        fs::create_dir_all(&java).unwrap();
+        let mock_adb = platform.join("adb.exe");
+        let status = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .arg(project.join("tests/fixtures/android_tools.rs"))
+            .arg("-o")
+            .arg(&mock_adb)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::copy(&mock_adb, build.join("aapt2.exe")).unwrap();
+        fs::copy(&mock_adb, java.join("java.exe")).unwrap();
+        for path in [
+            platform.join("AdbWinApi.dll"),
+            platform.join("AdbWinUsbApi.dll"),
+            build.join("lib/apksigner.jar"),
+        ] {
+            fs::write(path, []).unwrap();
+        }
+        fs::write(platform.join("installed-apk"), "valid").unwrap();
+        fs::write(platform.join("active-hooks"), "active").unwrap();
+        fs::write(platform.join("no-root"), "ADB shell").unwrap();
+        let source = store.join("candidate.apk");
+        fs::write(&source, "x86-only").unwrap();
+        let adb = Adb::from_path(mock_adb).unwrap();
+        let stop = AtomicBool::new(false);
+        let device = adb.devices(&stop).unwrap().remove(0);
+        let trust = Trust::release();
+        let mut deployment = Live {
+            adb: &adb,
+            device,
+            apk: ApkChoice {
+                path: &source,
+                expected: None,
+            },
+            runtime: &store.join("unused-runtime"),
+            kit: None,
+            runtime_pin: None,
+            store: &store,
+            trust: &trust,
+            stop: &stop,
+            say: &|_| {},
+            identity: None,
+            backup: None,
+            build: Build::Release,
+        };
+        let failure = run(
+            &mut deployment,
+            &Reporter {
+                lang: Lang::En,
+                step: &|_, _| {},
+                say: &|_| {},
+            },
+        )
+        .unwrap_err();
+        assert_eq!(failure.step, CHECK);
+        assert!(failure.message.contains("require x86_64"));
+        assert!(platform.join("no-root").is_file());
+        assert!(platform.join("active-hooks").is_file());
+        assert!(!platform.join("recovery-blocked").exists());
+        assert_eq!(
+            fs::read_to_string(platform.join("installed-apk")).unwrap(),
+            "valid"
+        );
+
+        let target = deployment.target().unwrap();
+        let identity = Identity::read(&target).unwrap();
+        let verification = deployment.verification();
+        let check = || {
+            production::check_candidate(&target, &source, None, &verification, &identity, &trust)
+        };
+        fs::write(&source, "arm-secondary").unwrap();
+        assert!(check().is_ok());
+        fs::write(platform.join("supported-abis"), "arm64-v8a").unwrap();
+        assert!(check().is_err());
+        fs::write(&source, "valid").unwrap();
+        fs::write(platform.join("supported-abis"), "arm64-v8a,,").unwrap();
+        assert!(
+            check().is_ok(),
+            "APK with no native libraries uses no device ABI list"
+        );
+    }
+
     #[test]
     fn a_failure_stops_before_later_steps_and_names_a_safe_state() {
         for (op, step) in [

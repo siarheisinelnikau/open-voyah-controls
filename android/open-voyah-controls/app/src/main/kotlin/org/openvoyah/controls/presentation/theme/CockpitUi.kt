@@ -35,7 +35,7 @@ import org.openvoyah.controls.UiText
 /** Line glyphs on one 24-unit grid. A concept keeps one glyph everywhere, because shape is how a driver finds it. */
 internal enum class CockpitIcon {
     HOME, APPS, VOICE, DISPLAY, BUTTONS, SETTINGS, ARROW, BACK, DOWNLOAD, LOCK, CAR, LANGUAGE, ENERGY, LIGHT, HIGH_BEAM,
-    SEARCH, CLOSE, PLAY, EXPAND, ROUTINE, SYSTEM, FIRMWARE, CLIMATE, KEYBOARD,
+    SEARCH, CLOSE, PLAY, EXPAND, ROUTINE, SYSTEM, FIRMWARE, CLIMATE, KEYBOARD, NAV_BAR, INSTRUMENT_CLUSTER,
 }
 
 /** [tint] replaces the role color, for example inside a disabled row; voice keeps its own accent by default. */
@@ -75,6 +75,18 @@ internal fun DrawScope.drawCockpitGlyph(icon: CockpitIcon, color: Color) {
         }
         CockpitIcon.DISPLAY -> {
             box(2.5f, 4.5f, 19f, 13f, 2f); line(9f, 21f, 15f, 21f); line(12f, 18f, 12f, 21f)
+        }
+        CockpitIcon.NAV_BAR -> {
+            box(2.5f, 4.5f, 19f, 15f, 2f)
+            line(9f, 5f, 9f, 19f)
+            line(5.5f, 8.3f, 6.2f, 8.3f)
+            line(5.5f, 12f, 6.2f, 12f)
+            line(5.5f, 15.7f, 6.2f, 15.7f)
+        }
+        CockpitIcon.INSTRUMENT_CLUSTER -> {
+            path { moveTo(4f, 18f); cubicTo(-.8f, 3f, 24.8f, 3f, 20f, 18f); close() }
+            line(12f, 14.5f, 16.1f, 10.5f)
+            drawCircle(color, 1f, Offset(12f, 14.5f))
         }
         CockpitIcon.BUTTONS -> {
             drawCircle(color, 9f, Offset(12f, 12f), style = stroke)

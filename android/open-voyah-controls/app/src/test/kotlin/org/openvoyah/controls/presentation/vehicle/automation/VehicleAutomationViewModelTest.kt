@@ -1,5 +1,6 @@
 package org.openvoyah.controls.presentation.vehicle.automation
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -217,6 +218,72 @@ class VehicleAutomationViewModelTest {
         } finally { model.stopMonitoring(); scope.cancel() }
     }
 
+    @Test fun aNewSessionsModeDoesNotConfirmAnOlderRestoreRequest() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val remembered = DrivingModeRecord(DrivingMode.SPORT, identity, "vcu_feedback", "previous", 500)
+        val telemetry = MutableStateFlow(car(VehicleGear.PARK, 100))
+        var now = 100L
+        val model = VehicleAutomationViewModel(FakeStore(config), FakeHistory(remembered), telemetry,
+            MutableStateFlow(HeadlightStatus()), FakePort(), { now }, scope)
+        try {
+            model.startMonitoring()
+            withTimeout(5_000) { model.state.first { it.restoreCandidate != null } }
+            model.prepareRestore()
+            model.confirmRestore(checkNotNull(model.state.value.prompt))
+            now = 200
+            val reconnected = car(VehicleGear.PARK, now, DrivingMode.SPORT)
+            telemetry.value = reconnected.copy(sessionId = "new session", sessionStartedAtElapsedNanos = now,
+                gear = null, speedKph = null, drivingMode = reconnected.drivingMode?.copy(sessionId = "new session"))
+            val state = withTimeout(5_000) { model.state.first { it.actualMode == DrivingMode.SPORT } }
+            assertNull(state.memoryMessage)
+            assertEquals(VehicleAutomationOutcome.UNCONFIRMED, state.outcome)
+        } finally { model.stopMonitoring(); scope.cancel() }
+    }
+
+    @Test fun lateFeedbackCannotConfirmAnExpiredRestore() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val remembered = DrivingModeRecord(DrivingMode.SPORT, identity, "vcu_feedback", "previous", 500)
+        val telemetry = MutableStateFlow(car(VehicleGear.PARK, 100))
+        var now = 100L
+        val model = VehicleAutomationViewModel(FakeStore(config), FakeHistory(remembered), telemetry,
+            MutableStateFlow(HeadlightStatus()), FakePort(), { now }, scope)
+        try {
+            model.startMonitoring()
+            withTimeout(5_000) { model.state.first { it.restoreCandidate != null } }
+            model.prepareRestore()
+            model.confirmRestore(checkNotNull(model.state.value.prompt))
+            now += 30_000_000_000
+            telemetry.value = car(VehicleGear.PARK, now, DrivingMode.SPORT)
+            val state = withTimeout(5_000) { model.state.first { it.actualMode == DrivingMode.SPORT } }
+            assertNull(state.memoryMessage)
+            assertEquals(VehicleAutomationOutcome.UNCONFIRMED, state.outcome)
+        } finally { model.stopMonitoring(); scope.cancel() }
+    }
+
+    @Test fun feedbackInTheOriginalSessionCanArriveBeforeThePortReceipt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val remembered = DrivingModeRecord(DrivingMode.SPORT, identity, "vcu_feedback", "previous", 500)
+        val telemetry = MutableStateFlow(car(VehicleGear.PARK, 100))
+        val receipt = CompletableDeferred<Unit>()
+        var now = 100L
+        val model = VehicleAutomationViewModel(FakeStore(config), FakeHistory(remembered), telemetry,
+            MutableStateFlow(HeadlightStatus()), FakePort(beforeModeReceipt = { receipt.await() }), { now }, scope)
+        try {
+            model.startMonitoring()
+            withTimeout(5_000) { model.state.first { it.restoreCandidate != null } }
+            model.prepareRestore()
+            model.confirmRestore(checkNotNull(model.state.value.prompt))
+            now = 200
+            telemetry.value = car(VehicleGear.PARK, now, DrivingMode.SPORT)
+            val pending = withTimeout(5_000) { model.state.first { it.actualMode == DrivingMode.SPORT } }
+            assertNull(pending.memoryMessage)
+            receipt.complete(Unit)
+            val state = withTimeout(5_000) { model.state.first { !it.working } }
+            assertEquals(DrivingModeMemoryNotice.RESTORED, state.memoryMessage?.notice)
+            assertNull(state.outcome)
+        } finally { model.stopMonitoring(); scope.cancel() }
+    }
+
     @Test fun restoreWaitsInDriveAndSaysSo() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val remembered = DrivingModeRecord(DrivingMode.SPORT, identity, "vcu_feedback", "previous", 500)
@@ -380,6 +447,7 @@ class VehicleAutomationViewModelTest {
         private val capabilities: VehicleAutomationCapabilities =
             VehicleAutomationCapabilities(HeadlightGearAction.entries.toSet(), DrivingMode.entries.toSet()),
         private val modeOutcome: VehicleAutomationOutcome = VehicleAutomationOutcome.REQUESTED,
+        private val beforeModeReceipt: suspend () -> Unit = {},
     ) : VehicleAutomationPort {
         var lightRequests = 0
         var modeRequests = 0
@@ -390,6 +458,7 @@ class VehicleAutomationViewModelTest {
         }
         override suspend fun restoreDrivingMode(record: DrivingModeRecord, telemetry: VehicleTelemetry): VehicleAutomationOutcome {
             modeRequests++
+            beforeModeReceipt()
             return modeOutcome
         }
     }

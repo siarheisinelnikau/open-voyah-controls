@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_section_home">Главный экран и приложения</string>
-    <string name="settings_section_home_summary">Сетка, рабочие столы, карточки и штатный главный экран</string>
-    <string name="settings_section_windows">Окна и экраны</string>
-    <string name="settings_section_windows_summary">Масштаб приложений, перенос окон и виртуальный экран</string>
-    <string name="settings_section_buttons">Кнопки и быстрый доступ</string>
-    <string name="settings_section_buttons_summary">Штатная панель, руль, аппаратные кнопки и панель быстрых действий</string>
+    <string name="settings_language_save_failed">Не удалось сохранить язык интерфейса. Попробуйте ещё раз.</string>
+    <string name="settings_section_home">Главный экран и карточки</string>
+    <string name="settings_section_home_summary">Сетка приложений, рабочие столы и штатные карточки</string>
+    <string name="settings_section_windows">Окна и дисплеи</string>
+    <string name="settings_section_windows_summary">Окна приложений, рабочий стол пассажира и виртуальный экран</string>
+    <string name="settings_section_buttons">Кнопки</string>
+    <string name="settings_section_buttons_summary">Назначения кнопок на руле и физических кнопок</string>
     <string name="settings_section_voice">Голос</string>
     <string name="settings_section_voice_summary">Распознавание, команды, ответы и сигналы</string>
     <string name="settings_section_sound">Звук и медиа</string>
@@ -17,16 +18,16 @@
     <string name="settings_section_appearance">Оформление</string>
     <string name="settings_section_appearance_summary">Тема, акцент, текст, форма и переходы</string>
     <string name="settings_section_language">Язык и ввод</string>
-    <string name="settings_section_language_summary">Controls, заводские приложения, перевод Android, приборка и клавиатура</string>
+    <string name="settings_section_language_summary">Controls, клавиатура и переводы штатных приложений и Android</string>
     <string name="settings_section_system">Система</string>
     <string name="settings_section_system_summary">Обновления, резервная копия, разрешения, подключение и перезапуск</string>
 
     <string name="settings_part_grid">Сетка приложений</string>
     <string name="settings_part_desktops">Рабочие столы</string>
     <string name="settings_part_cards">Карточки</string>
-    <string name="settings_part_factory_home">Штатный главный экран</string>
+    <string name="settings_part_factory_home">Карточки медиа и погоды</string>
     <string name="settings_part_app_windows">Окна приложений</string>
-    <string name="settings_part_displays">Виртуальный экран и приборка</string>
+    <string name="settings_part_displays">Виртуальный экран</string>
     <string name="settings_part_panel">Штатная панель</string>
     <string name="settings_part_steering">Руль</string>
     <string name="settings_part_hardware">Аппаратные кнопки</string>
@@ -52,7 +53,7 @@
     <string name="settings_recent">Недавно изменённые</string>
     <string name="settings_my_routines">Мои сценарии</string>
 
-    <string name="settings_factory_home_summary">Карточки штатного лаунчера на центральном экране.</string>
+    <string name="settings_factory_home_summary">Источники медиа и погода на центральном экране.</string>
     <string name="settings_factory_home_unsupported">В этой прошивке нет поддерживаемых карточек штатного главного экрана.</string>
     <string name="settings_steering_unsupported">Штатные кнопки руля на этой магнитоле переназначить нельзя.</string>
     <string name="settings_windows_unsupported">Служба окон недоступна в этой версии Android.</string>
@@ -75,4 +76,19 @@
     <string name="settings_part_vehicle_main">Фары, салон и штатные меню</string>
     <string name="settings_part_automation_vehicle">Фары и режим вождения</string>
     <string name="settings_android_title">Android</string>
+
+    <string name="settings_group_screens">Экраны и управление</string>
+    <string name="settings_group_driving">Вождение и медиа</string>
+    <string name="settings_group_app">Приложение и система</string>
+    <string name="settings_section_driver">Панель приборов</string>
+    <string name="settings_section_driver_summary">Левая медиазона, плеер, навигация и перевод</string>
+    <string name="settings_section_nav_bar">Штатный навбар</string>
+    <string name="settings_section_nav_bar_summary">Ярлыки лаунчера на центральном и пассажирском экранах</string>
+    <string name="settings_section_dock">Док Controls</string>
+    <string name="settings_section_dock_summary">Быстрые действия, расположение и автосворачивание</string>
+    <string name="settings_part_home_navigation">Карточка навигации на главном экране</string>
+    <string name="settings_part_driver_navigation">Навигация в левой зоне</string>
+    <string name="settings_part_nav_assignments">Ярлыки навбара</string>
+    <string name="settings_nav_window_insets">Место для навбара рядом с окнами</string>
+    <string name="settings_part_passenger_display">Пассажирский дисплей</string>
 </resources>

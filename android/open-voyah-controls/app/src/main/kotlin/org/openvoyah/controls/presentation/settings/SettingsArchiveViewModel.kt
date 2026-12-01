@@ -14,12 +14,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import org.openvoyah.controls.domain.settings.ArchiveReviewSection
 
 /** Documents and transactions have no Activity ownership. Preparation never changes settings. */
 internal interface SettingsArchiveDocuments {
     interface Restore {
         val bindingCount: Int
         val complete: Boolean
+        val reviewSections: Set<ArchiveReviewSection> get() = emptySet()
     }
 
     fun export(document: String)

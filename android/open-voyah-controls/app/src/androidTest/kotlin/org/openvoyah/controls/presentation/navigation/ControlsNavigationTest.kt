@@ -9,11 +9,14 @@ import android.os.Build
 import android.test.InstrumentationTestCase
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
+import org.openvoyah.controls.AppRestartActivity
 import org.openvoyah.controls.BuildConfig
 import org.openvoyah.controls.LaunchBrandActivity
 import org.openvoyah.controls.MainActivity
+import org.openvoyah.controls.PassengerWorkspaceActivity
 import org.openvoyah.controls.QuickVoiceActivity
 import org.openvoyah.controls.SetupActivity
+import org.openvoyah.controls.SteeringRoutineActivity
 import org.openvoyah.controls.data.settings.AppearancePreferences
 import org.openvoyah.controls.domain.apps.AppGridDesktop
 import org.openvoyah.controls.domain.seatmemory.SeatMemoryAction
@@ -52,7 +55,8 @@ class ControlsNavigationTest : InstrumentationTestCase() {
         val packages = app.packageManager
         val activities = checkNotNull(packages.getPackageInfo(app.packageName, PackageManager.GET_ACTIVITIES).activities)
         val expected = setOf(MainActivity::class.java.name, QuickVoiceActivity::class.java.name,
-            SetupActivity::class.java.name, LaunchBrandActivity::class.java.name)
+            SetupActivity::class.java.name, LaunchBrandActivity::class.java.name, SteeringRoutineActivity::class.java.name,
+            PassengerWorkspaceActivity::class.java.name, AppRestartActivity::class.java.name)
         assertEquals(expected, activities.map { it.name }.toSet())
         for (info in activities) {
             assertNull("${info.name} must be a real activity", info.targetActivity)
@@ -65,14 +69,15 @@ class ControlsNavigationTest : InstrumentationTestCase() {
         val launcher = checkNotNull(packages.getLaunchIntentForPackage(app.packageName))
         assertEquals(ComponentName(app, MainActivity::class.java), launcher.component)
 
-        val microphone = packages.getActivityInfo(ComponentName(app, QuickVoiceActivity::class.java), 0)
-        assertNull(microphone.targetActivity)
-        assertTrue(microphone.exported)
-        assertEquals(Manifest.permission.WRITE_SECURE_SETTINGS, microphone.permission)
-        val setup = packages.getActivityInfo(ComponentName(app, SetupActivity::class.java), 0)
-        assertNull(setup.targetActivity)
-        assertTrue(setup.exported)
-        assertEquals(Manifest.permission.WRITE_SECURE_SETTINGS, setup.permission)
+        for (type in listOf(QuickVoiceActivity::class.java, SetupActivity::class.java, SteeringRoutineActivity::class.java)) {
+            val protected = packages.getActivityInfo(ComponentName(app, type), 0)
+            assertTrue(protected.exported)
+            assertEquals(type.name, Manifest.permission.WRITE_SECURE_SETTINGS, protected.permission)
+        }
+        for (type in listOf(PassengerWorkspaceActivity::class.java, AppRestartActivity::class.java)) {
+            val internal = packages.getActivityInfo(ComponentName(app, type), 0)
+            assertFalse(type.name, internal.exported)
+        }
     }
 
     fun testAppsAndSettingsIntentsSelectTheHostAndReuseItsTask() {
@@ -253,15 +258,18 @@ class ControlsNavigationTest : InstrumentationTestCase() {
         model.open(ControlsRoute.VOICE)
         assertEquals(1L, model.state.value.entry)
         model.enter(ControlsRoute.UPDATES)
-        assertEquals(ControlsNavigationState(listOf(ControlsRoute.APPS, ControlsRoute.UPDATES), 2L, RouteDirection.REPLACE),
+        assertEquals(ControlsNavigationState(listOf(ControlsDestination(ControlsRoute.APPS),
+            ControlsDestination(ControlsRoute.UPDATES)), 2L, RouteDirection.REPLACE),
             model.state.value)
         model.enter(ControlsRoute.APPS)
-        assertEquals(ControlsNavigationState(listOf(ControlsRoute.APPS), 3L, RouteDirection.REPLACE), model.state.value)
+        assertEquals(ControlsNavigationState(listOf(ControlsDestination(ControlsRoute.APPS)), 3L, RouteDirection.REPLACE),
+            model.state.value)
         model.enter(ControlsRoute.APPS)
         assertEquals(4L, model.state.value.entry)
         assertEquals(ControlsRoute.APPS, model.state.value.route)
         model.enter(ControlsRoute.UPDATES)
-        assertEquals(ControlsNavigationState(listOf(ControlsRoute.APPS, ControlsRoute.UPDATES), 5L, RouteDirection.REPLACE),
+        assertEquals(ControlsNavigationState(listOf(ControlsDestination(ControlsRoute.APPS),
+            ControlsDestination(ControlsRoute.UPDATES)), 5L, RouteDirection.REPLACE),
             model.state.value)
     }
 

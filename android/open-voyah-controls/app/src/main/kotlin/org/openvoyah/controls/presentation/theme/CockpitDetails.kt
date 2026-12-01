@@ -82,6 +82,7 @@ internal fun CockpitDetail(
     horizontalPadding: Dp = 22.dp,
     /** An editor opened from a page, such as a routine's: drawn inside a section it keeps its Back button. */
     nested: Boolean = false,
+    scrollState: ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val layout = LocalCockpitLayout.current
@@ -102,7 +103,7 @@ internal fun CockpitDetail(
                 verticalArrangement = spacing,
             ) {
                 CockpitHeading(title, subtitle, back)
-                val scroll = rememberScrollState()
+                val scroll = scrollState ?: rememberScrollState()
                 Column(
                     Modifier.fillMaxWidth().weight(1f).cockpitScrollFade(scroll, MaterialTheme.colorScheme.background)
                         .verticalScroll(scroll).padding(bottom = layout.spacing(10.dp)),

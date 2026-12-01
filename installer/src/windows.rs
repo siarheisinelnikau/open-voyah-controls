@@ -337,6 +337,24 @@ enum AppsJob {
     Export(String, PathBuf),
 }
 
+struct AppInventory {
+    device: Device,
+    list: Vec<App>,
+}
+
+impl AppInventory {
+    fn for_device(&self, device: &Device) -> Option<&[App]> {
+        same_app_device(&self.device, device).then_some(self.list.as_slice())
+    }
+}
+
+fn same_app_device(left: &Device, right: &Device) -> bool {
+    left.ready()
+        && right.ready()
+        && left.serial == right.serial
+        && left.transport == right.transport
+}
+
 enum Output {
     Status(String),
     Devices(Vec<Device>, String),
@@ -344,7 +362,7 @@ enum Output {
     Cycle(Vec<Device>, String, bool),
     /// The chosen Controls APK is signed by a certificate this PC does not trust yet.
     Trust(ApkFacts),
-    Apps(Vec<App>, String),
+    Apps(AppInventory, String),
     Fingerprint(String),
     Apk(PathBuf, ReleaseApk, Product),
     Kit(PathBuf, String),
@@ -384,7 +402,7 @@ struct State {
     cues: Vec<(HWND, Text)>,
     steps: [StepState; 12],
     failed: bool,
-    apps: Vec<App>,
+    apps: Option<AppInventory>,
     pending: Option<(PathBuf, Option<ReleaseApk>, PathBuf)>,
     connection: Vec<HWND>,
     daily: [String; 3],
@@ -622,7 +640,13 @@ fn run_job(
                     "{} app(s) installed besides Open Voyah Controls.",
                     list.len()
                 );
-                return Ok(Output::Apps(list, text));
+                return Ok(Output::Apps(
+                    AppInventory {
+                        device: selected,
+                        list,
+                    },
+                    text,
+                ));
             }
             AppsJob::Install(files) => apps::install(&target, &files, &verification, &progress)?,
             AppsJob::Uninstall(package) => apps::uninstall(&target, &package)?,
@@ -632,7 +656,13 @@ fn run_job(
         };
         // Refresh the list so versions and removals show at once.
         let list = apps::list(&target).unwrap_or_default();
-        return Ok(Output::Apps(list, status));
+        return Ok(Output::Apps(
+            AppInventory {
+                device: selected,
+                list,
+            },
+            status,
+        ));
     }
     let result = match job {
         Job::Install { path, expected } => production::install_controls(
@@ -1339,11 +1369,8 @@ impl State {
                 Some(0),
             );
         }
-        if self.apps.is_empty() {
-            self.set_list([self.pick((
-                "Select Refresh list to see the installed apps.",
-                "Нажмите «Обновить список», чтобы увидеть установленные приложения.",
-            ))]);
+        if self.current_apps().is_none_or(<[App]>::is_empty) {
+            self.render_apps();
         }
     }
 
@@ -1406,9 +1433,39 @@ impl State {
         }
     }
 
-    fn selected_app(&self) -> Option<&App> {
+    fn current_apps(&self) -> Option<&[App]> {
+        self.apps.as_ref()?.for_device(self.selected()?)
+    }
+
+    fn render_apps(&self) {
+        match self.current_apps() {
+            None => self.set_list([self.pick((
+                "Select Refresh list to see the installed apps.",
+                "Нажмите «Обновить список», чтобы увидеть установленные приложения.",
+            ))]),
+            Some([]) => self.set_list([self.pick((
+                "No other apps are installed.",
+                "Других приложений не установлено.",
+            ))]),
+            Some(apps) => {
+                let labels: Vec<_> = apps.iter().map(App::label).collect();
+                self.set_list(labels.iter().map(String::as_str));
+            }
+        }
+    }
+
+    fn clear_stale_apps(&mut self) {
+        if self.apps.is_some() && self.current_apps().is_none() {
+            self.apps = None;
+            self.render_apps();
+        }
+    }
+
+    fn selected_app(&self) -> Option<(&Device, &App)> {
+        let device = self.selected()?;
+        let list = self.apps.as_ref()?.for_device(device)?;
         let index = unsafe { SendMessageW(self.controls[&APPS_LIST], LB_GETCURSEL, 0, 0) };
-        usize::try_from(index).ok().and_then(|i| self.apps.get(i))
+        Some((device, list.get(usize::try_from(index).ok()?)?))
     }
 
     fn switch(&self, index: usize) {
@@ -1644,6 +1701,26 @@ impl State {
     }
 
     fn start(&mut self, job: Job) {
+        self.start_on(job, self.selected().cloned());
+    }
+
+    fn start_app_job(&mut self, device: Device, job: AppsJob) -> Result<()> {
+        if self
+            .selected()
+            .is_none_or(|current| !same_app_device(&device, current))
+        {
+            return Err(self
+                .pick((
+                    "The head unit changed. Select the intended unit and try again.",
+                    "Магнитола изменилась. Выберите нужную магнитолу и повторите попытку.",
+                ))
+                .into());
+        }
+        self.start_on(Job::Apps(job), Some(device));
+        Ok(())
+    }
+
+    fn start_on(&mut self, job: Job, device: Option<Device>) {
         if self.demo || self.cancel.is_some() {
             return;
         }
@@ -1652,7 +1729,6 @@ impl State {
         self.cancel = Some(Arc::clone(&cancel));
         let events = self.events.clone();
         let store = self.storage.clone();
-        let device = self.selected().cloned();
         let adb = self.adb.clone();
         self.enable_controls();
         thread::spawn(move || {
@@ -1700,6 +1776,7 @@ impl State {
         } else {
             self.set_items(DEVICE, labels.iter().map(String::as_str), preferred);
         }
+        self.clear_stale_apps();
     }
 
     fn set_failed(&mut self, failed: bool) {
@@ -1746,18 +1823,16 @@ impl State {
                             )));
                             self.ask_trust(facts);
                         }
-                        Ok(Output::Apps(list, text)) => {
-                            self.apps = list;
-                            let labels: Vec<_> = self.apps.iter().map(App::label).collect();
-                            if labels.is_empty() {
-                                self.set_list([self.pick((
-                                    "No other apps are installed.",
-                                    "Других приложений не установлено.",
-                                ))]);
-                            } else {
-                                self.set_list(labels.iter().map(String::as_str));
+                        Ok(Output::Apps(inventory, text)) => {
+                            if self
+                                .selected()
+                                .and_then(|device| inventory.for_device(device))
+                                .is_some()
+                            {
+                                self.apps = Some(inventory);
+                                self.render_apps();
+                                self.status(&text);
                             }
-                            self.status(&text);
                         }
                         Ok(Output::Fingerprint(s)) => {
                             self.set(FINGERPRINT, &s);
@@ -1955,8 +2030,8 @@ impl State {
                 "Select a connected head unit first.",
                 "Сначала выберите подключённую магнитолу.",
             )))?
-            .serial
             .clone();
+        let serial = &device.serial;
         let names: Vec<_> = files
             .iter()
             .take(12)
@@ -1969,18 +2044,18 @@ impl State {
         let more = if files.len() > 12 { "\n…" } else { "" };
         let question = match self.lang {
             Lang::En => format!(
-                "Install or update {} app(s) on {device}?\n\n{}{more}\n\nUpdates keep app data. Open Voyah Controls and its startup activation are not touched.",
+                "Install or update {} app(s) on {serial}?\n\n{}{more}\n\nUpdates keep app data. Open Voyah Controls and its startup activation are not touched.",
                 files.len(),
                 names.join("\n")
             ),
             Lang::Ru => format!(
-                "Установить или обновить приложения ({}) на {device}?\n\n{}{more}\n\nПри обновлении данные сохраняются. Open Voyah Controls и его автозапуск не затрагиваются.",
+                "Установить или обновить приложения ({}) на {serial}?\n\n{}{more}\n\nПри обновлении данные сохраняются. Open Voyah Controls и его автозапуск не затрагиваются.",
                 files.len(),
                 names.join("\n")
             ),
         };
         if confirm(self.hwnd, &question) {
-            self.start(Job::Apps(AppsJob::Install(files)));
+            self.start_app_job(device, AppsJob::Install(files))?;
         }
         Ok(())
     }
@@ -2005,7 +2080,7 @@ impl State {
             }
             self.switch(tab);
             if tab == PAGE_APPS
-                && self.apps.is_empty()
+                && self.current_apps().is_none_or(<[App]>::is_empty)
                 && self.cancel.is_none()
                 && self.selected().is_some_and(Device::ready)
             {
@@ -2030,9 +2105,9 @@ impl State {
             self.status(self.pick(("Engineering code copied.", "Инженерный код скопирован.")));
             return Ok(());
         }
-        let app = || -> Result<String> {
+        let app = || -> Result<(Device, String)> {
             self.selected_app()
-                .map(|app| app.package.clone())
+                .map(|(device, app)| (device.clone(), app.package.clone()))
                 .ok_or_else(|| {
                     self.pick((
                         "Select an app in the list.",
@@ -2206,39 +2281,46 @@ impl State {
                 }
             }
             APPS_REFRESH => self.start(Job::Apps(AppsJob::List)),
-            APPS_OPEN => self.start(Job::Apps(AppsJob::Open(app()?))),
+            APPS_OPEN => {
+                let (device, package) = app()?;
+                self.start_app_job(device, AppsJob::Open(package))?;
+            }
             APPS_GRANT => {
-                let package = app()?;
+                let (device, package) = app()?;
+                let serial = &device.serial;
                 let question = match self.lang {
                     Lang::En => format!(
-                        "Grant every runtime permission {package} requests (microphone, location, storage and so on)?"
+                        "On {serial}, grant every runtime permission {package} requests (microphone, location, storage and so on)?"
                     ),
                     Lang::Ru => format!(
-                        "Выдать {package} все запрашиваемые разрешения (микрофон, местоположение, хранилище и т. д.)?"
+                        "На магнитоле {serial} выдать {package} все запрашиваемые разрешения (микрофон, местоположение, хранилище и т. д.)?"
                     ),
                 };
                 if confirm(self.hwnd, &question) {
-                    self.start(Job::Apps(AppsJob::Grant(package)));
+                    self.start_app_job(device, AppsJob::Grant(package))?;
                 }
             }
             APPS_EXPORT => {
-                let package = app()?;
+                let (device, package) = app()?;
                 if let Some(folder) = choose_folder(self.hwnd) {
-                    self.start(Job::Apps(AppsJob::Export(package, folder)));
+                    self.start_app_job(device, AppsJob::Export(package, folder))?;
                 }
             }
             APPS_REMOVE => {
-                let package = app()?;
+                let (device, package) = app()?;
+                let serial = &device.serial;
                 let question = match self.lang {
                     Lang::En => {
-                        format!("Uninstall {package} from the head unit? Its data is removed too.")
+                        format!("Uninstall {package} from {serial}? Its data is removed too.")
                     }
                     Lang::Ru => {
-                        format!("Удалить {package} с магнитолы? Его данные тоже будут удалены.")
+                        format!(
+                            "Удалить {package} с магнитолы {serial}? Его данные тоже будут удалены."
+                        )
                     }
                 };
                 if confirm(self.hwnd, &question) {
-                    self.start(Job::Apps(AppsJob::Uninstall(package)));
+                    self.start_app_job(device, AppsJob::Uninstall(package))?;
                 }
             }
             READ_FINGERPRINT => self.start(Job::Fingerprint),
@@ -2462,7 +2544,7 @@ impl State {
                     )
                     .map_err(message)?;
                     self.adb = Some(adb);
-                    self.devices.clear();
+                    self.show_devices(Vec::new());
                     self.start(Job::Refresh);
                 }
             }
@@ -2763,6 +2845,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 } else if button {
                     state.action(id);
                 } else if device_change {
+                    if id == DEVICE {
+                        state.clear_stale_apps();
+                    }
                     state.enable_controls();
                 } else if msg == WAKE {
                     state.process_events();
@@ -3129,7 +3214,7 @@ pub fn run() {
             cues: Vec::new(),
             steps: [StepState::Pending; 12],
             failed: false,
-            apps: Vec::new(),
+            apps: None,
             pending: None,
             events: Events {
                 hwnd: hwnd as usize,
@@ -3159,7 +3244,7 @@ pub fn run() {
                     transport: Some(1),
                 };
                 state.set_items(DEVICE, [sample.label().as_str()], Some(0));
-                state.devices.push(sample);
+                state.devices.push(sample.clone());
                 if tab == PAGE_INSTALL {
                     state.set(APK, "OpenVoyahControls-v0.21.0.apk");
                     for index in 0..5 {
@@ -3173,22 +3258,24 @@ pub fn run() {
                         "Устанавливаю Controls 0.21.0…",
                     )));
                 } else if tab == PAGE_APPS {
-                    state.apps = vec![
-                        App {
-                            package: "org.openvoyah.youtube".into(),
-                            version: "0.2.0".into(),
-                        },
-                        App {
-                            package: "com.example.navigator".into(),
-                            version: "24.6.1".into(),
-                        },
-                        App {
-                            package: "com.example.radio".into(),
-                            version: "3.4".into(),
-                        },
-                    ];
-                    let labels: Vec<_> = state.apps.iter().map(App::label).collect();
-                    state.set_list(labels.iter().map(String::as_str));
+                    state.apps = Some(AppInventory {
+                        device: sample,
+                        list: vec![
+                            App {
+                                package: "org.openvoyah.youtube".into(),
+                                version: "0.2.0".into(),
+                            },
+                            App {
+                                package: "com.example.navigator".into(),
+                                version: "24.6.1".into(),
+                            },
+                            App {
+                                package: "com.example.radio".into(),
+                                version: "3.4".into(),
+                            },
+                        ],
+                    });
+                    state.render_apps();
                     SendMessageW(state.controls[&APPS_LIST], LB_SETCURSEL, 0, 0);
                     state.status(state.pick((
                         "Installed 1 app(s): org.openvoyah.youtube 0.2.0. Open Voyah Controls activation checked: unchanged.",
@@ -3510,6 +3597,49 @@ fn replace_file(destination: &Path, replacement: &Path, backup: &Path) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_inventory_and_confirmed_target_follow_the_selected_device() {
+        let devices = adb::parse_devices(
+            "UNIT-A device model:Head_Unit transport_id:12\nUNIT-B device model:Head_Unit transport_id:34",
+        );
+        let (first, second) = (&devices[0], &devices[1]);
+        let inventory = AppInventory {
+            device: first.clone(),
+            list: vec![App {
+                package: "com.example.maps".into(),
+                version: "1.0".into(),
+            }],
+        };
+
+        let app_at_first_row =
+            |selected| inventory.for_device(selected).and_then(|list| list.first());
+        assert_eq!(app_at_first_row(first).unwrap().package, "com.example.maps");
+        assert!(
+            app_at_first_row(second).is_none(),
+            "A's response arrived with B selected"
+        );
+        assert!(
+            !same_app_device(&inventory.device, second),
+            "A's confirmation cannot start on B"
+        );
+
+        let reconnected = Device {
+            transport: Some(56),
+            ..first.clone()
+        };
+        assert!(app_at_first_row(&reconnected).is_none());
+        let unauthorized = Device {
+            state: "unauthorized".into(),
+            ..first.clone()
+        };
+        assert!(app_at_first_row(&unauthorized).is_none());
+        let reused_transport = Device {
+            transport: first.transport,
+            ..second.clone()
+        };
+        assert!(app_at_first_row(&reused_transport).is_none());
+    }
 
     #[test]
     fn queued_update_completion_honors_cancel_before_dispatch() {
@@ -4022,13 +4152,47 @@ mod tests {
         ));
         assert!(status(install("valid.apk")));
         let archive = root.join("settings-export.json");
-        fs::write(&archive, r#"{"format":"org.openvoyah.controls.settings","schema":1,"buttons":{"schema":1,"bindings":[]},"voice":{},"localization":{},"language":"en","display":{"density":240,"clusterMedia":false}}"#).unwrap();
+        let preserved_folder = || {
+            fs::read_dir(root.join("backups"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name().is_some_and(|name| {
+                        name.to_string_lossy().starts_with("settings-migration-")
+                    })
+                })
+        };
+        let settings = serde_json::json!({
+            "format": "org.openvoyah.controls.settings",
+            "schema": 1,
+            "buttons": { "schema": 1, "enabled": true, "holdMs": 650, "debounceMs": 100, "bindings": [] },
+            "voice": { "schema": 1, "values": { "language": "kk" } },
+            "localization": { "schema": 1, "enabled": false, "products": [], "packages": {} },
+            "language": "kk",
+            "display": { "density": 240 }
+        });
+        let mut incomplete = settings.clone();
+        incomplete["voice"] = serde_json::json!({});
+        fs::write(&archive, incomplete.to_string()).unwrap();
+        assert!(matches!(
+            perform(service(ServiceAction::Migrate, "example/demo/build", Some(archive.clone())), 0),
+            Err(e) if e.contains("complete Controls settings export")
+        ));
+        assert!(platform.join("installed-apk").is_file());
+        assert!(!platform.join("buttons-detached").exists());
+        assert!(!platform.join("full-remove").exists());
+        assert!(preserved_folder().is_none());
+
+        let valid = serde_json::to_vec_pretty(&settings).unwrap();
+        fs::write(&archive, &valid).unwrap();
         assert!(status(service(
             ServiceAction::Migrate,
             "example/demo/build",
             Some(archive)
         )));
         assert!(platform.join("full-remove").is_file());
+        let preserved = preserved_folder().unwrap().join("controls-settings.json");
+        assert_eq!(fs::read(preserved).unwrap(), valid);
         fs::write(platform.join("no-root"), b"yes").unwrap();
         assert!(setup::root_device(&adb, &devices[0], &stop, &|_| {}).is_ok());
         fs::write(platform.join("no-root"), b"yes").unwrap();
@@ -4154,7 +4318,7 @@ mod tests {
                 &|_, _| {},
             )
         };
-        let Ok(Output::Apps(list, text)) = perform(Job::Apps(AppsJob::Install(vec![
+        let Ok(Output::Apps(inventory, text)) = perform(Job::Apps(AppsJob::Install(vec![
             root.join("maps.apk"),
             root.join("radio.apk"),
         ]))) else {
@@ -4163,7 +4327,10 @@ mod tests {
         assert!(text.starts_with("Installed 2 app(s)"), "{text}");
         assert!(text.contains("activation checked: unchanged"), "{text}");
         assert_eq!(
-            list.iter()
+            inventory
+                .for_device(&device)
+                .unwrap()
+                .iter()
                 .map(|app| app.package.as_str())
                 .collect::<Vec<_>>(),
             ["com.example.maps", "com.example.radio"]
@@ -4183,12 +4350,12 @@ mod tests {
         assert!(!platform.join("installed-apps").exists());
 
         perform(Job::Apps(AppsJob::Install(vec![root.join("maps.apk")]))).unwrap();
-        let Ok(Output::Apps(list, text)) =
+        let Ok(Output::Apps(inventory, text)) =
             perform(Job::Apps(AppsJob::Uninstall("com.example.maps".into())))
         else {
             panic!("Uninstall refreshes the list");
         };
-        assert!(list.is_empty() && text.contains("removed"));
+        assert!(inventory.for_device(&device).unwrap().is_empty() && text.contains("removed"));
         assert!(matches!(
             perform(Job::Apps(AppsJob::Uninstall("org.openvoyah.controls".into()))),
             Err(e) if e.contains("Installation page")

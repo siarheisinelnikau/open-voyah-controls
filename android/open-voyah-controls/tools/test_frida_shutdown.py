@@ -16,6 +16,22 @@ LEGACY = "/data/local/tmp/open-voyah-controls"
 INJECTOR = "open-voyah-controls-frida-17.26.2"
 
 
+def bridge_channel_declarations(source):
+    """Keep the full Java declarations shared by the stop and retry generators."""
+    declarations = []
+    for field in ("String RETIRED_APOLLO_CHANNEL", "String[] CHANNELS"):
+        start = source.index("private static final " + field + " =")
+        declarations.append(source[start:source.index(";", start) + 1])
+    return "\n".join(declarations)
+
+
+def compile_bridge_fixture(javac, fixture):
+    result = subprocess.run([str(javac), "-d", str(fixture.parent), str(fixture)],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"Could not compile {fixture.name}:\n{result.stdout}{result.stderr}")
+
+
 class FridaShutdownTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -25,7 +41,7 @@ class FridaShutdownTest(unittest.TestCase):
         cls.addClassCleanup(cls.generated.cleanup)
         directory = Path(cls.generated.name)
         source = SOURCE.read_text(encoding="utf-8")
-        channels = next(line for line in source.splitlines() if "private static final String[] CHANNELS =" in line)
+        channels = bridge_channel_declarations(source)
         stop = source[source.index("    private String stopCommand("):source.index("    private static String workerIdentityScript(")]
         identity = source[source.index("    private static String workerIdentityScript("):source.index("    private void requireRoot()")]
         fixture = directory / "FridaShutdownFixture.java"
@@ -40,7 +56,7 @@ class FridaShutdownTest(unittest.TestCase):
         jdk = Path(os.environ.get("JAVA_HOME", r"C:\Program Files\Android\Android Studio\jbr"))
         javac = jdk / "bin/javac.exe" if os.name == "nt" else shutil.which("javac")
         java = jdk / "bin/java.exe" if os.name == "nt" else shutil.which("java")
-        subprocess.run([str(javac), "-d", str(directory), str(fixture)], check=True, capture_output=True, text=True, timeout=30)
+        compile_bridge_fixture(javac, fixture)
         def generate(*args):
             return subprocess.run([str(java), "-cp", str(directory), "FridaShutdownFixture", PRIVATE, *args],
                                   check=True, capture_output=True, text=True, timeout=10).stdout
@@ -86,7 +102,17 @@ class FridaShutdownTest(unittest.TestCase):
         source = self.partial_script if partial else self.full_script
         for old, new in (("/data/adb", self.root / "adb"), ("/data/local/tmp", self.root / "local"), ("/proc", self.proc)):
             source = source.replace(old, posix_path(new))
-        mocks = f"""
+        mocks = rf"""
+cat() {{
+    # Reads inside the worker's probe loop only consume command-substitution text. Avoid launching
+    # a native process for each of these local fixture files, particularly on Git Bash for Windows.
+    if [ "$#" = 1 ]; then
+        [ -f "$1" ] || return 1
+        printf '%s\n' "$(<"$1")"
+    else
+        command cat "$@"
+    fi
+}}
 stat() {{
     case "$2" in
         %u:%a) case "$3" in */worker.owner) echo 0:600;; *) echo 0:700;; esac;;
@@ -200,6 +226,18 @@ kill() {{ printf signal >> '{posix_path(self.signals)}'; return 99; }}
         self.process(800, f"{PRIVATE}/{INJECTOR}", ["injector"])
         result = self.run_shutdown(partial=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_full_stop_disables_cluster_and_retired_apollo_workers(self):
+        markers = []
+        for suffix in ("apollo", "cluster-card"):
+            directory = self.private / suffix
+            directory.mkdir()
+            marker = directory / "enabled"
+            marker.touch()
+            markers.append(marker)
+
+        self.assert_quiet()
+        self.assertTrue(all(not marker.exists() for marker in markers))
 
 
 if __name__ == "__main__":

@@ -113,7 +113,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         await("download callback") { fixture.install.get() == 1 }
         assertEnabled(R.string.updates_check, false)
         assertEnabled(R.string.updates_download_install, false)
-        scrollTo(label(R.string.updates_cancel_download))
+        revealStatusAction(R.string.updates_cancel_download)
         assertEnabled(R.string.updates_cancel_download, true)
         capture("fixture-updates-downloading")
 
@@ -131,7 +131,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         show(available().copy(installation = UpdateInstallState(UpdateInstallPhase.INTERRUPTED)),
             guidance = R.string.updates_interrupted)
         assertEnabled(R.string.updates_download_install, false)
-        scrollTo(label(R.string.updates_cancel_pending))
+        revealStatusAction(R.string.updates_cancel_pending)
         assertEnabled(R.string.updates_cancel_pending, true)
         capture("fixture-updates-interrupted")
         click(label(R.string.updates_cancel_pending))
@@ -162,7 +162,7 @@ class UpdatesScreenTest : InstrumentationTestCase() {
 
     fun testPermissionRecoveryAndLongRussianTextRemainReachable() {
         show(available().copy(problem = UpdateProblem.INSTALL_PERMISSION), guidance = R.string.updates_error_permission)
-        scrollTo(label(R.string.updates_allow_installation))
+        revealStatusAction(R.string.updates_allow_installation)
         assertEnabled(R.string.updates_allow_installation, true)
         capture("fixture-updates-permission-error")
         click(label(R.string.updates_allow_installation))
@@ -171,17 +171,16 @@ class UpdatesScreenTest : InstrumentationTestCase() {
 
         show(available().copy(installation = UpdateInstallState(UpdateInstallPhase.INTERRUPTED)), "ru",
             guidance = R.string.updates_interrupted)
+        revealStatusAction(R.string.updates_cancel_pending)
+        assertEnabled(R.string.updates_cancel_pending, true)
+        capture("fixture-updates-russian-interrupted")
+        click(label(R.string.updates_cancel_pending))
+        await("Russian discard callback") { fixture.discard.get() == 1 }
         scrollTo(label(R.string.updates_startup_toggle))
         click(label(R.string.updates_startup_toggle))
         await("Russian startup switch") {
             fixture.startup.get() == 1 && control(label(R.string.updates_startup_toggle))?.isChecked == true
         }
-        scrollTo(label(R.string.updates_cancel_pending))
-        assertEnabled(R.string.updates_cancel_pending, true)
-        await("long Russian interruption guidance") { textNode(label(R.string.updates_interrupted)) != null }
-        capture("fixture-updates-russian-interrupted")
-        click(label(R.string.updates_cancel_pending))
-        await("Russian discard callback") { fixture.discard.get() == 1 }
         assertEquals(0, fixture.install.get())
         assertEquals(1, fixture.permission.get())
     }
@@ -201,6 +200,13 @@ class UpdatesScreenTest : InstrumentationTestCase() {
         val text = label(id)
         scrollTo(text)
         await("$text enabled=$expected") { control(text)?.isEnabled == expected }
+    }
+
+    private fun revealStatusAction(id: Int) {
+        val title = label(id)
+        if (checkNotNull(activity).resources.configuration.screenWidthDp >= 1100) {
+            await("status action on the wide layout: $title") { textNode(title) != null }
+        } else scrollTo(title)
     }
 
     private fun click(text: String) {

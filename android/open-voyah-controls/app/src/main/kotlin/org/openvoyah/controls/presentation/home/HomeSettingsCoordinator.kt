@@ -136,7 +136,14 @@ internal class HomeSettingsCoordinator(
         val languages = listOf("ru", "en", "kk")
         dialogs.choices(text(R.string.cockpit_language),
             languages.map { text(UiText.languageName(it)) }.toTypedArray(), { index ->
-            if (active) { UiText.language(languages[index]); activity.recreate() }
+            if (active) {
+                try {
+                    UiText.language(languages[index])
+                    activity.recreate()
+                } catch (_: IllegalStateException) {
+                    dialogs.message(text(R.string.cockpit_language), text(R.string.settings_language_save_failed), text(R.string.ui_83))
+                }
+            }
         })
     }
 

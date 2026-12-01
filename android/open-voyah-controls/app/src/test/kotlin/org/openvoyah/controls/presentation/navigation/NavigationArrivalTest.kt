@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.openvoyah.controls.domain.settings.AppPalette
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 /** The arrival counter tells the host which page is new; only such a page plays its cascade. */
 class NavigationArrivalTest {
@@ -36,9 +37,46 @@ class NavigationArrivalTest {
     @Test fun theCounterDoesNotMakeEqualPagesDiffer() {
         navigation.enter(ControlsRoute.UPDATES)
         val shown = navigation.state.value
-        assertEquals(ControlsNavigationState(listOf(ControlsRoute.APPS, ControlsRoute.UPDATES), shown.entry, RouteDirection.REPLACE),
-            shown)
+        assertEquals(listOf(ControlsRoute.APPS, ControlsRoute.UPDATES), shown.stack)
+        assertEquals(RouteDirection.REPLACE, shown.direction)
         assertEquals(shown, shown.copy(arrival = RouteArrival(shown.arrival.number + 7)))
+    }
+
+    @Test fun contextualCatalogVisitsKeepSeparateTargetsAfterSavingAndReturning() {
+        val saved = SavedStateHandle()
+        val model = ControlsNavigationViewModel(saved)
+        model.open(ControlsRoute.SETTINGS)
+        model.open(ControlsRoute.WINDOWS, "WINDOWS_APPS")
+        model.openVoiceCatalog(VoiceCatalogLink.SPLIT)
+        val split = model.state.value.destination
+        model.open(ControlsRoute.VEHICLE)
+        model.openVoiceCatalog(VoiceCatalogLink.SEATS)
+        val seats = model.state.value.destination
+        assertTrue(split.key != seats.key)
+
+        val restored = ControlsNavigationViewModel(saved)
+        assertEquals(seats, restored.state.value.destination)
+        restored.back()
+        assertEquals(ControlsRoute.VEHICLE, restored.state.value.route)
+        restored.back()
+        assertEquals(split, restored.state.value.destination)
+        assertEquals(VoiceCatalogLink.SPLIT, restored.state.value.destination.catalog?.target)
+        restored.back()
+        assertEquals(ControlsRoute.WINDOWS, restored.state.value.route)
+        restored.open(ControlsRoute.VOICE_CATALOG)
+        assertEquals(VoiceCatalogLink.ALL, restored.state.value.destination.catalog?.target)
+        assertTrue(restored.state.value.destination.key !in setOf(split.key, seats.key))
+    }
+
+    @Test fun oldSavedContextStillOpensTheTargetInsteadOfTheFullCatalog() {
+        val saved = SavedStateHandle(mapOf(
+            "routes" to arrayListOf("APPS", "DRIVER_DISPLAY", "VOICE_CATALOG"),
+            "voiceCatalogFocus" to VoiceCatalogLink.NAVIGATION.name,
+        ))
+        val restored = ControlsNavigationViewModel(saved)
+        assertEquals(VoiceCatalogLink.NAVIGATION, restored.state.value.destination.catalog?.target)
+        restored.back()
+        assertEquals(ControlsRoute.DRIVER_DISPLAY, restored.state.value.route)
     }
 
     @Test fun changesWithinAPageDoNotCountAsArrivals() {

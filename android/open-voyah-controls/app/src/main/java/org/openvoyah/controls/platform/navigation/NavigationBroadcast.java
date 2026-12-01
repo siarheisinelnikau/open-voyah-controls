@@ -1,6 +1,11 @@
 package org.openvoyah.controls.platform.navigation;
 
+import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import org.openvoyah.controls.UiText;
 import org.openvoyah.controls.core.display.DisplayEventBus.Navigation;
 import org.openvoyah.controls.core.display.DisplayEventBus;
 import org.openvoyah.controls.platform.DisplayEventText;
@@ -13,8 +18,14 @@ public final class NavigationBroadcast {
 
     /** Returns the decoded observation for the local driver card, or null for an unrelated intent. */
     public static Navigation publish(Intent intent, DisplayEventBus events) {
+        return publish(intent, events, true);
+    }
+
+    public static Navigation publish(Intent intent, DisplayEventBus events, boolean acceptFeed) {
         if (!ACTION.equals(intent.getAction())) return null;
         String event = intent.getStringExtra("event");
+        boolean opened = "open".equals(event);
+        if (!opened && !acceptFeed) return null;
         Navigation navigation;
         if ("end".equals(event)) {
             navigation = Navigation.EMPTY;
@@ -24,10 +35,19 @@ public final class NavigationBroadcast {
                 DisplayEventText.sanitize(intent.getStringExtra("road")),
                 DisplayEventText.sanitize(intent.getStringExtra("nextRoad")),
                 meters >= 0 && meters <= 1_000_000 ? meters : -1);
-        } else if ("open".equals(event)) {
+        } else if (opened) {
             navigation = Navigation.opened(DisplayEventText.sanitize(intent.getStringExtra("app")));
         } else return null;
-        if (intent.getIntExtra("driverOnly", 0) != 1) events.publishNavigation(navigation);
+        if (intent.getIntExtra("driverOnly", 0) != 1) {
+            if (opened) events.publishNavigation(navigation);
+            else events.publishNavigationFeed(navigation, intent.getLongExtra("routeObservedAt", SystemClock.elapsedRealtime()),
+                intent.getIntExtra("routeHeartbeat", 0) == 1);
+        }
         return navigation;
+    }
+
+    public static void clearFeed(Context context) {
+        DisplayEventBus events = UiText.displayEvents(context);
+        new Handler(Looper.getMainLooper()).post(events::clearNavigationFeed);
     }
 }

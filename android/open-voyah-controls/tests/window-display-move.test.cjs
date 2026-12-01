@@ -357,6 +357,92 @@ test('turning the swipe off, a recall and a release bring every moved window bac
     }
 });
 
+test('recall returns independent windows and retries only the one Android refused', () => {
+    const car = unit();
+    car.mover.sync({fingers: 3, passenger: 1});
+    car.add(45);
+    car.swipe(0, 1200, 400);
+    car.add(46);
+    car.swipe(0, 600, 1400);
+    const moveTask = car.api.moveTask;
+    car.api.moveTask = (task, display) => task.taskId === 45 && display === 0 ? false : moveTask(task, display);
+    car.log.length = 0;
+
+    assert.equal(car.mover.recall(), false);
+    car.run();
+    assert.equal(car.tasks.get(45).display, 6);
+    assert.equal(car.tasks.get(46).display, 0);
+    assert.equal(car.mover.moved(), 1);
+    assert.deepEqual(car.placed.filter(entry => entry[3] === 0).map(entry => entry[2]), [46]);
+    assert.deepEqual(car.reports, ['move_recall:rollback_failed']);
+
+    car.api.moveTask = moveTask;
+    assert.equal(car.mover.recall(), true);
+    car.run();
+    assert.equal(car.tasks.get(45).display, 0);
+    assert.equal(car.mover.moved(), 0);
+    assert.deepEqual(car.log.filter(line => line.startsWith('move ')), ['move 46->0', 'move 45->0']);
+    assert.deepEqual(car.placed.filter(entry => entry[3] === 0).map(entry => entry[2]), [46, 45]);
+});
+
+test('turning the swipe off keeps a failed return available for a manual recall', () => {
+    const car = unit();
+    car.add(45);
+    car.mover.sync({fingers: 3, passenger: 1});
+    car.swipe(0, 1200, 400);
+    const moveTask = car.api.moveTask;
+    car.api.moveTask = () => { throw Error('display busy'); };
+
+    car.mover.sync(null);
+    assert.equal(car.listening(), false);
+    assert.equal(car.tasks.get(45).display, 6);
+    assert.equal(car.mover.moved(), 1);
+    assert.deepEqual(car.reports, ['move_recall:display busy']);
+
+    car.api.moveTask = moveTask;
+    assert.equal(car.mover.recall(), true);
+    car.run();
+    assert.equal(car.tasks.get(45).display, 0);
+    assert.equal(car.mover.moved(), 0);
+    assert.equal(car.listening(), false);
+});
+
+test('recall ignores a stale task ID when its activity or Android user changes', () => {
+    for (const replacement of [{component: 'org.example.music/org.example.music.Player'}, {user: 10}]) {
+        const car = unit();
+        car.add(45);
+        car.mover.sync({fingers: 3, passenger: 1});
+        car.swipe(0, 1200, 400);
+        car.add(45, {display: 6, ...replacement});
+        car.log.length = 0;
+
+        assert.equal(car.mover.recall(), true);
+        car.run();
+        assert.equal(car.tasks.get(45).display, 6);
+        assert.equal(car.mover.moved(), 0);
+        assert.deepEqual(car.log, []);
+        assert.deepEqual(car.placed.map(entry => entry[3]), [6]);
+    }
+});
+
+test('recall verifies the resulting display when Android throws after moving a task', () => {
+    const car = unit();
+    car.add(45);
+    car.mover.sync({fingers: 3, passenger: 1});
+    car.swipe(0, 1200, 400);
+    const moveTask = car.api.moveTask;
+    car.api.moveTask = (task, display) => {
+        moveTask(task, display);
+        throw Error('late window manager failure');
+    };
+
+    assert.equal(car.mover.recall(), true);
+    car.run();
+    assert.equal(car.tasks.get(45).display, 0);
+    assert.equal(car.mover.moved(), 0);
+    assert.deepEqual(car.placed.map(entry => entry[3]), [6, 0]);
+});
+
 test('a window moved back by Android itself is not moved again on recall', () => {
     const car = unit();
     car.add(45);

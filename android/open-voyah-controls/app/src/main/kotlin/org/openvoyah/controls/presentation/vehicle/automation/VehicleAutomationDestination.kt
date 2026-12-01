@@ -39,6 +39,8 @@ import org.openvoyah.controls.presentation.theme.CockpitTextAction
 import org.openvoyah.controls.presentation.vehicle.headlightModeLabel
 import org.openvoyah.controls.presentation.vehicle.comfort.AdaptiveBrightnessSection
 import org.openvoyah.controls.presentation.vehicle.comfort.PlaybackComfortSection
+import org.openvoyah.controls.presentation.voice.VoiceCatalogAction
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 @Composable
 internal fun VehicleAutomationDestination(
@@ -49,12 +51,13 @@ internal fun VehicleAutomationDestination(
     routines: () -> Unit,
     factoryLighting: (() -> Unit)?,
     factoryDriving: (() -> Unit)?,
+    openVoice: (VoiceCatalogLink) -> Unit,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     var choosingDrive by remember { mutableStateOf<Boolean?>(null) }
     VehicleAutomationScreen(state, back, climate, rules, routines, factoryLighting, factoryDriving,
         model::setHeadlightsEnabled, { choosingDrive = true }, { choosingDrive = false }, model::setDrivingMemoryEnabled,
-        model::prepareRestore, model::rememberCurrent)
+        model::prepareRestore, model::rememberCurrent, openVoice)
     choosingDrive?.let { drive ->
         CockpitOptionDialog(
             title = text(if (drive) R.string.vehicle_automation_on_drive else R.string.vehicle_automation_on_park),
@@ -83,6 +86,7 @@ internal fun VehicleAutomationScreen(
     factoryLighting: (() -> Unit)?, factoryDriving: (() -> Unit)?,
     setHeadlightsEnabled: (Boolean) -> Unit, chooseDrive: () -> Unit, choosePark: () -> Unit,
     setDrivingMemoryEnabled: (Boolean) -> Unit, restore: () -> Unit, rememberCurrent: () -> Unit,
+    openVoice: (VoiceCatalogLink) -> Unit,
 ) {
     val enabled = state.settings != null && !state.saving && !state.working
     // Settings → Routines and automation: the routines of Controls and everything the car does on its own.
@@ -124,9 +128,11 @@ internal fun VehicleAutomationScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     CockpitAction(text(R.string.headlight_mode_open_factory), it)
                 }
+                VoiceCatalogAction(VoiceCatalogLink.LIGHTING, R.string.voice_guide_group_lighting, openVoice)
             }
         }, second = {
             CockpitSection(text(R.string.vehicle_automation_drive_memory), CockpitIcon.CAR) {
+                VoiceCatalogAction(VoiceCatalogLink.DRIVING, R.string.voice_guide_group_driving, openVoice)
                 // What is saved, the two states side by side, then Save and Restore: the card reads top to bottom.
                 Text(text(R.string.vehicle_automation_memory_explain), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

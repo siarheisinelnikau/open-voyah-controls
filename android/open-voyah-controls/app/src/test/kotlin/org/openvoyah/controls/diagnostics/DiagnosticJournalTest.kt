@@ -94,6 +94,24 @@ class DiagnosticJournalTest {
         assertEquals("1970-01-01T05:00:00.000+03:00 I event=fresh\n", journal.read())
     }
 
+    @Test fun anInterruptedQueuedClearCannotDeleteEntriesAfterReportingFailure() {
+        val journalFile = File(directory, "journal.log").apply { writeText("previous entry\n") }
+        lateinit var queued: Runnable
+        val journal = DiagnosticJournal(directory, Executor { task ->
+            queued = task
+            Thread.currentThread().interrupt()
+        })
+        try {
+            assertFalse(journal.clear())
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+
+        queued.run()
+        assertEquals("previous entry\n", journalFile.readText())
+    }
+
     @Test fun aFailureWhileFormattingAnEntryStaysInsideTheWriter() {
         var zones = 0
         val journal = DiagnosticJournal(directory, inline, 4_096, 100) {

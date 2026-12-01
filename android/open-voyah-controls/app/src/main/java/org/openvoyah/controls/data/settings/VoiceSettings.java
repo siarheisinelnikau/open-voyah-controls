@@ -358,9 +358,9 @@ public final class VoiceSettings {
         if(raw.length()>1048576) throw new IllegalArgumentException(UiText.get(R.string.ui_154));
         try { return validateValues(raw); }
         catch (JSONException ex) {
-            // org.json messages quote the input, and contact entries hold names and phone numbers.
-            ControlsLog.warn("settings_import", ex, "store", "voice", "outcome", "invalid_json");
-            throw new IllegalArgumentException(UiText.get(R.string.ui_213), ex);
+            // Keep the parser error type. Its message can quote contact names and phone numbers.
+            ControlsLog.warn("settings_import", "store", "voice", "outcome", "invalid_json", "error", ex.getClass().getSimpleName());
+            throw new IllegalArgumentException(UiText.get(R.string.ui_213));
         }
     }
     private static JSONObject validateValues(String raw) throws Exception {

@@ -9,12 +9,15 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps the recent INFO and higher entries in app-private storage, so a failure that happened at boot or on the
@@ -65,16 +68,42 @@ class DiagnosticJournal internal constructor(
         return if (cut < 0) "" else text.substring(cut + 1)
     }
 
-    /** Removes the stored entries. Returns false when a file could not be deleted. */
-    fun clear(): Boolean = onWriter(WRITER_TIMEOUT_MILLIS) {
-        synchronized(files) {
-            closeOutput()
-            val removed = (!current.exists() || current.delete()) and (!previous.exists() || previous.delete())
-            written = 0L
-            failures = 0
-            removed
+    /** Cancels a clear still in the queue after the deadline. Once it starts, wait for the deletion result. */
+    fun clear(): Boolean {
+        val claimed = AtomicBoolean()
+        val receipt = CompletableFuture<Boolean>()
+        fun cancelQueuedOrAwaitReceipt(): Boolean = if (claimed.compareAndSet(false, true)) false else receipt.join()
+
+        try {
+            writer.execute {
+                if (!claimed.compareAndSet(false, true)) return@execute
+                var removed = false
+                try {
+                    synchronized(files) {
+                        closeOutput()
+                        removed = (!current.exists() || current.delete()) and (!previous.exists() || previous.delete())
+                        written = 0L
+                        failures = 0
+                    }
+                } catch (_: SecurityException) {
+                    // The storage denied deletion.
+                } finally {
+                    receipt.complete(removed)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            return false
         }
-    } == true
+
+        return try {
+            receipt.get(WRITER_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            cancelQueuedOrAwaitReceipt()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            cancelQueuedOrAwaitReceipt()
+        }
+    }
 
     /** Runs [task] after everything already queued; null when the writer did not answer in time. */
     private fun <T> onWriter(timeoutMillis: Long, task: () -> T): T? {
@@ -199,7 +228,6 @@ class DiagnosticJournal internal constructor(
                 }
             }
             executor.allowCoreThreadTimeOut(true)
-            executor.rejectedExecutionHandler = ThreadPoolExecutor.DiscardPolicy()
             return DiagnosticJournal(File(filesDir, "diagnostics"), executor)
         }
     }

@@ -72,7 +72,7 @@ internal fun QuickActionsDestination(model: QuickActionsViewModel, state: QuickA
     val editable = state.settings != null && state.save != QuickActionSave.SAVING
     fun edit(block: () -> Unit) { if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) block() }
 
-    CockpitDetail(UiText.get(R.string.quick_actions_title), UiText.get(R.string.quick_actions_summary), back) {
+    CockpitDetail(UiText.get(R.string.settings_section_dock), UiText.get(R.string.settings_section_dock_summary), back) {
         val options: @Composable () -> Unit = {
             CockpitSection(UiText.get(R.string.quick_actions_bar), CockpitIcon.SETTINGS) {
                 CockpitSwitch(R.string.quick_actions_enabled, current.enabled, editable) { show ->

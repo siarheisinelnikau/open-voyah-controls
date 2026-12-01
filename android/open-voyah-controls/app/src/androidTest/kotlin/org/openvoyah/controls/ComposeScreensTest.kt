@@ -166,7 +166,7 @@ class ComposeScreensTest : InstrumentationTestCase() {
             for (locale in listOf("en", "ru", "kk")) {
                 UiText.language(locale)
                 val activity = launch(ControlsNavigation.intent(app, ControlsRoute.SETTINGS)) as MainActivity
-                openSettingsPart(activity, SettingsPartId.HOME_FACTORY)
+                openSettingsPart(activity, SettingsPartId.DRIVER_NAVIGATION)
                 val label = UiText.get(R.string.driver_navigation_card)
                 scrollTo(UiText.get(R.string.driver_navigation_description))
                 awaitText(label)
@@ -202,12 +202,7 @@ class ComposeScreensTest : InstrumentationTestCase() {
             assertComposeContent(activity)
             if (route == ControlsRoute.APPS) assertAppGrid(activity)
             if (route == ControlsRoute.VOICE) awaitText(UiText.get(R.string.ui_34), 10_000)
-            if (route == ControlsRoute.DISPLAY) {
-                val deadline = SystemClock.uptimeMillis() + 8_000
-                fun ready() = nodes().any { it.text?.toString()?.matches(Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")) == true }
-                while (!ready() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
-                assertTrue("The virtual display did not become ready", ready())
-            }
+            if (route == ControlsRoute.DISPLAY) awaitReadyVirtualPreview()
             capture(name)
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()
@@ -221,8 +216,8 @@ class ComposeScreensTest : InstrumentationTestCase() {
         assertTrue("The first-run check must show its root step row",
             nodes().any { it.isVisibleToUser && it.text?.toString()?.contains(rootRow) == true })
         assertTrue("A skipped step must say why", nodes().any { it.text?.toString()?.contains(UiText.get(R.string.setup_note_not_reached)) == true })
-        awaitText(UiText.get(R.string.setup_retry))
-        awaitText(UiText.get(R.string.setup_copy_details))
+        scrollTo(UiText.get(R.string.setup_retry))
+        scrollTo(UiText.get(R.string.setup_copy_details))
         capture("setup")
         instrumentation.runOnMainSync { setup.finish() }
         assertEquals("The ordinary app must not hold the privileged external-entry permission",
@@ -279,15 +274,16 @@ class ComposeScreensTest : InstrumentationTestCase() {
             appearance.setAnimateRoutes(true)
             UiText.language("ru")
             val activity = launch(ControlsNavigation.intent(app, ControlsRoute.SETTINGS)) as MainActivity
-            openSettingsPart(activity, SettingsPartId.HOME_FACTORY)
-            scrollTo(UiText.get(R.string.driver_navigation_description))
             val guides = listOf(
                 Triple(R.string.home_cluster_card_apps, R.array.guide_home_cluster_card_apps, "sources"),
                 Triple(R.string.driver_media_layout, R.array.guide_driver_media_layout, "player"),
                 Triple(R.string.driver_navigation_card, R.array.guide_driver_navigation_card, "navigation"),
             )
             for ((label, copy, name) in guides) {
+                val part = if (label == R.string.driver_navigation_card) SettingsPartId.DRIVER_NAVIGATION else SettingsPartId.DRIVER_MEDIA
+                openSettingsPart(activity, part)
                 val title = UiText.get(label)
+                scrollTo(title)
                 clickText(UiText.get(R.string.setting_guide_open).format(title), contentDescription = true)
                 val (explanation, before, after) = UiText.getArray(copy).toList()
                 awaitText(explanation)
@@ -325,7 +321,6 @@ class ComposeScreensTest : InstrumentationTestCase() {
                     HomeControlsViewModel(settings, FridaPanelControls(app, settings), "f6801f", 30) { false }
                 } })["controls.settings.destination", HomeControlsViewModel::class.java]
             }
-            openSettingsPart(activity, SettingsPartId.HOME_FACTORY)
             val guides = listOf(
                 Triple(R.string.home_navigator_card, R.array.guide_home_navigator_card, "home-widget"),
                 Triple(R.string.home_navigator_widget_scale, R.array.guide_home_navigator_widget_scale, "widget-scale"),
@@ -333,6 +328,9 @@ class ComposeScreensTest : InstrumentationTestCase() {
                 Triple(R.string.driver_navigator_close, R.array.guide_driver_navigator_restore, "driver-restore"),
             )
             for ((label, copy, name) in guides) {
+                val part = if (label == R.string.home_navigator_card || label == R.string.home_navigator_widget_scale)
+                    SettingsPartId.HOME_FACTORY_NAVIGATION else SettingsPartId.DRIVER_NAVIGATION
+                openSettingsPart(activity, part)
                 val title = UiText.get(label)
                 scrollTo(title)
                 if (label == R.string.driver_navigator_open) capture("navigator-guide-settings")
@@ -479,9 +477,9 @@ class ComposeScreensTest : InstrumentationTestCase() {
         scrollTo(UiText.get(R.string.settings_section_buttons))
         clickText(UiText.get(R.string.settings_section_buttons))
         awaitRoute(activity, ControlsRoute.BUTTONS)
-        awaitText(UiText.get(R.string.ui_67))
+        awaitText(UiText.get(R.string.ui_37))
         assertComposeContent(activity)
-        capture("buttons-panel")
+        capture("settings-buttons")
         openSettingsPart(activity, SettingsPartId.BUTTONS_STEERING)
         scrollTo(UiText.get(R.string.oem_steering))
         capture("buttons-assignments")
@@ -2457,6 +2455,14 @@ class ComposeScreensTest : InstrumentationTestCase() {
         awaitEditor("")
     }
 
+    private fun awaitReadyVirtualPreview() {
+        scrollTo(UiText.get(R.string.display_preview_details))
+        val dimensions = Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")
+        awaitCondition("The virtual display did not become ready", timeout = 8_000) {
+            nodes().any { it.isVisibleToUser && it.text?.toString()?.matches(dimensions) == true }
+        }
+    }
+
     fun testVirtualPreviewShowsOnlySelectedContent() {
         val store = app.getSharedPreferences(DisplayPreviewPreferences.STORE, 0)
         val original = store.getString("content", null)
@@ -2471,12 +2477,8 @@ class ComposeScreensTest : InstrumentationTestCase() {
             }
             val activity = launch(ControlsNavigation.intent(app, ControlsRoute.DISPLAY)) as MainActivity
             awaitRoute(activity, ControlsRoute.DISPLAY)
-            val ready = Regex("[0-9]+ × [0-9]+ · [0-9]+ DPI")
-            val deadline = SystemClock.uptimeMillis() + 8_000
-            while (nodes().none { it.text?.toString()?.matches(ready) == true } && SystemClock.uptimeMillis() < deadline) {
-                SystemClock.sleep(100)
-            }
-            assertTrue("The virtual display did not become ready", nodes().any { it.text?.toString()?.matches(ready) == true })
+            awaitReadyVirtualPreview()
+            scrollTo(UiText.get(R.string.virtual_display), towardsStart = true)
 
             val media = UiText.get(R.string.display_preview_show_media)
             val route = UiText.get(R.string.display_preview_show_navigation)

@@ -54,9 +54,9 @@ public final class LocalizationSettings {
         if (raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 48000) throw new IOException("Dictionary exceeds 48 KB");
         try { return validateDictionary(raw); }
         catch (JSONException ex) {
-            // org.json syntax messages quote the whole input.
-            ControlsLog.warn("settings_import", ex, "store", "localization", "outcome", "invalid_json");
-            throw new IOException(UiText.get(R.string.ui_153), ex);
+            // Keep the parser error type. Its message can quote the full dictionary.
+            ControlsLog.warn("settings_import", "store", "localization", "outcome", "invalid_json", "error", ex.getClass().getSimpleName());
+            throw new IOException(UiText.get(R.string.ui_153));
         }
     }
     private static JSONObject validateDictionary(String raw) throws Exception {

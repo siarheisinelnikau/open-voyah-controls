@@ -24,9 +24,8 @@ import org.openvoyah.controls.domain.routines.NamedRoutine
 import org.openvoyah.controls.domain.voice.VoicePanelApps
 import org.openvoyah.controls.domain.voice.VoiceOutcome
 import org.openvoyah.controls.domain.voice.VoiceResult
-import org.openvoyah.controls.domain.voice.VoiceSequence
+import org.openvoyah.controls.domain.voice.VoiceTranscriptPolicy
 import org.openvoyah.controls.platform.ui.RoutineActionLaunch
-import org.openvoyah.controls.platform.voice.ExactVoiceTranscripts
 import org.openvoyah.controls.platform.voice.OfflineVoiceInput
 import org.openvoyah.controls.platform.voice.VoiceUiActions
 import org.openvoyah.controls.presentation.voice.VoiceViewModel
@@ -81,13 +80,8 @@ internal object VoiceScreenFactory {
                 else VoiceResult(UiText.get(R.string.routine_voice_unavailable), failed = true, outcome = VoiceOutcome.BLOCKED)
             }
         }
-        val sequence = VoiceSequence(language) { catalog.match(it) != null || it in custom }
         val input = OfflineVoiceInput(application, duckMedia, enabled, readyCue, endCue, listeningWindow,
-            exact = ExactVoiceTranscripts(
-                accepts = { VoiceCatalog.normalize(it) in custom || sequence.split(it) != null },
-                suppressFallback = { sequence.hasSeparator(it) && catalog.match(it) == null },
-                exactOnlyPhrases = custom.keys,
-            ))
+            transcripts = VoiceTranscriptPolicy(language, catalog, custom.keys))
         val execute: suspend (Request, Boolean) -> VoiceResult = { request, compound ->
             if (compound && !foreground()) {
                 VoiceResult(UiText.get(R.string.voice_sequence_stopped), failed = true, outcome = VoiceOutcome.AUDIO_INTERRUPTED)

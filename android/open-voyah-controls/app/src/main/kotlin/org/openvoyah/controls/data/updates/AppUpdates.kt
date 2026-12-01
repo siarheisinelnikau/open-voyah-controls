@@ -2,6 +2,7 @@ package org.openvoyah.controls.data.updates
 
 import android.content.Context
 import org.openvoyah.controls.BuildConfig
+import org.openvoyah.controls.platform.updates.SharedUpdateInstallJournal
 import java.io.File
 
 /** Shared finite catalog check for the home notice and the deliberately opened Updates screen. */
@@ -16,8 +17,10 @@ object AppUpdates {
     @Synchronized
     internal fun repository(context: Context): OfficialUpdateRepository {
         shared?.let { return it }
+        val app = context.applicationContext
         return OfficialUpdateRepository(BuildConfig.VERSION_NAME,
-            File(context.applicationContext.cacheDir, "official-updates")).also {
+            File(app.cacheDir, "official-updates"),
+            retainedSourcePath = { SharedUpdateInstallJournal(app).read()?.target?.sourcePath }).also {
             shared = it
         }
     }

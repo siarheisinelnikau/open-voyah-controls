@@ -25,17 +25,19 @@ import org.openvoyah.controls.data.updates.AppUpdates
 import org.openvoyah.controls.data.updates.UpdatePreferences
 import org.openvoyah.controls.platform.updates.PackageUpdateInstaller
 import org.openvoyah.controls.platform.updates.UpdateApkVerifier
+import org.openvoyah.controls.presentation.navigation.ControlsNavigationViewModel
+import org.openvoyah.controls.presentation.navigation.ControlsRoute
 
 /** The active destination owns the native permission and installation handoffs. */
 @Composable
-internal fun UpdatesDestination(back: () -> Unit) {
+internal fun UpdatesDestination(navigation: ControlsNavigationViewModel) {
     val context = LocalContext.current
     val activity = remember(context) { context.updatesActivity() }
-    val model = remember(activity) {
+    val model = remember(activity, navigation) {
         val app = activity.applicationContext
         ViewModelProvider(activity, viewModelFactory { initializer {
             UpdatesViewModel(AppUpdates.repository(app), UpdatePreferences(app),
-                UpdateApkVerifier(app), PackageUpdateInstaller.get(app))
+                UpdateApkVerifier(app), navigation.state, PackageUpdateInstaller.get(app))
         } })["updates.destination", UpdatesViewModel::class.java]
     }
     val owner = LocalLifecycleOwner.current
@@ -43,6 +45,8 @@ internal fun UpdatesDestination(back: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle(
         lifecycleOwner = owner, minActiveState = Lifecycle.State.RESUMED)
     val lifecycleState by lifecycle.currentStateAsState()
+    fun canLaunchSystemUi(): Boolean = navigation.state.value.route == ControlsRoute.UPDATES &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
     DisposableEffect(lifecycle, model) {
         val observer = LifecycleEventObserver { _, event ->
@@ -54,16 +58,16 @@ internal fun UpdatesDestination(back: () -> Unit) {
 
     val approval = state.installation.approval
     LaunchedEffect(approval, lifecycleState, lifecycle, model) {
-        if (approval != null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        if (approval != null && canLaunchSystemUi()) {
             val intent = model.takeApproval(approval) ?: return@LaunchedEffect
             try { activity.startActivity(intent) }
             catch (_: RuntimeException) { model.approvalUnavailable(approval.sessionId) }
         }
     }
 
-    UpdatesScreen(state, back, model::check, model::checkOnStartup, model::downloadAndInstall,
+    UpdatesScreen(state, navigation::back, model::check, model::checkOnStartup, model::downloadAndInstall,
         model::cancelDownload, model::discardInterrupted, allowInstallation = {
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (canLaunchSystemUi()) {
                 try {
                     val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.fromParts("package", activity.packageName, null))

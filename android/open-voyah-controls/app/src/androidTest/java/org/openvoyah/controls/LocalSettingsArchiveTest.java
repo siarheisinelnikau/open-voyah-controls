@@ -7,6 +7,9 @@ import android.util.AtomicFile;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.openvoyah.controls.data.apps.AppGridPreferences;
@@ -22,9 +25,88 @@ import org.openvoyah.controls.data.settings.SettingsStore;
 import org.openvoyah.controls.data.settings.VoiceSettings;
 import org.openvoyah.controls.data.updates.UpdatePreferences;
 import org.openvoyah.controls.data.vehicle.HeadlightMonitoringPreferences;
+import org.openvoyah.controls.diagnostics.ControlsLog;
+import org.openvoyah.controls.diagnostics.LogSink;
 import org.openvoyah.controls.domain.display.AppDisplayDefaults;
+import org.openvoyah.controls.domain.settings.ArchiveReviewSection;
 
 public final class LocalSettingsArchiveTest extends AndroidTestCase {
+    public void testMalformedDocumentsReportSafeImportDiagnostics() throws Exception {
+        Context context = getContext();
+        String invalid = "{\"sample\":\"private fixture name\",";
+        var entries = new CopyOnWriteArrayList<String>();
+        var causes = new CopyOnWriteArrayList<Throwable>();
+        LogSink sink = (record, cause) -> {
+            if (!record.getLine().startsWith("event=settings_import ")) return;
+            entries.add(record.getLine());
+            if (cause != null) causes.add(cause);
+        };
+        ControlsLog.addSink(sink);
+        try {
+            try {
+                new LocalSettingsArchive(context).prepare(invalid);
+                fail("Malformed archive was accepted");
+            } catch (IOException expected) {
+                assertEquals(UiText.get(R.string.settings_archive_invalid), expected.getMessage());
+                assertNull(expected.getCause());
+            }
+            try {
+                new VoiceSettings(context).importJson(invalid);
+                fail("Malformed voice settings were accepted");
+            } catch (IllegalArgumentException expected) {
+                assertEquals(UiText.get(R.string.ui_213), expected.getMessage());
+                assertNull(expected.getCause());
+            }
+            try {
+                new LocalizationSettings(context).importJson(invalid);
+                fail("Malformed dictionary was accepted");
+            } catch (IOException expected) {
+                assertEquals(UiText.get(R.string.ui_153), expected.getMessage());
+                assertNull(expected.getCause());
+            }
+        } finally {
+            ControlsLog.removeSink(sink);
+        }
+        assertTrue(causes.isEmpty());
+        assertEquals(Arrays.asList(
+            "event=settings_import store=archive outcome=invalid_json error=JSONException",
+            "event=settings_import store=voice outcome=invalid_json error=JSONException",
+            "event=settings_import store=localization outcome=invalid_json error=JSONException"
+        ), entries);
+    }
+
+    public void testReviewSectionsMatchFullAndPartialArchives() throws Exception {
+        Context context = getContext();
+        var archive = new LocalSettingsArchive(context);
+        JSONObject full = new JSONObject(archive.exportJson());
+        assertEquals(EnumSet.allOf(ArchiveReviewSection.class), archive.prepare(full.toString()).reviewSections());
+        assertTrue(archive.prepare(full.getJSONObject("buttons").toString()).reviewSections().isEmpty());
+        File document = File.createTempFile("archive-review-", ".json", context.getCacheDir());
+        try {
+            java.nio.file.Files.write(document.toPath(), full.toString().getBytes(StandardCharsets.UTF_8));
+            var preparedDocument = new LocalSettingsArchiveDocuments(context).prepare(Uri.fromFile(document).toString());
+            assertEquals(EnumSet.allOf(ArchiveReviewSection.class), preparedDocument.getReviewSections());
+        } finally {
+            document.delete();
+        }
+
+        String[] keys = {"actionPermissions", "vehicleAutomation", "seasonalClimate", "conditionalRules"};
+        ArchiveReviewSection[] sections = {ArchiveReviewSection.ACTION_PERMISSIONS,
+            ArchiveReviewSection.VEHICLE_AUTOMATION, ArchiveReviewSection.SEASONAL_CLIMATE,
+            ArchiveReviewSection.CONDITIONAL_RULES};
+        JSONObject earlier = new JSONObject(full.toString());
+        for (String key : keys) earlier.remove(key);
+        var preparedEarlier = archive.prepare(earlier.toString());
+        assertTrue(preparedEarlier.complete);
+        assertTrue(preparedEarlier.reviewSections().isEmpty());
+        for (int index = 0; index < keys.length; index++) {
+            String key = keys[index];
+            earlier.put(key, full.getJSONObject(key));
+            assertEquals(EnumSet.of(sections[index]), archive.prepare(earlier.toString()).reviewSections());
+            earlier.remove(key);
+        }
+    }
+
     public void testBrokenFullExportDoesNotTruncateDocumentOrDowngradeToButtons() throws Exception {
         Context context = getContext();
         var preferences = context.getSharedPreferences("localization", Context.MODE_PRIVATE);

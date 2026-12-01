@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_section_home">"Басты экран және қолданбалар"</string>
-    <string name="settings_section_home_summary">"Қолданбалар торы, жұмыс үстелдері, карточкалар және зауыттық басты экран"</string>
-    <string name="settings_section_windows">"Терезелер және экрандар"</string>
-    <string name="settings_section_windows_summary">"Қолданбалар масштабы, терезелерді жылжыту және виртуалды экран"</string>
-    <string name="settings_section_buttons">"Түймелер және жылдам қол жеткізу"</string>
-    <string name="settings_section_buttons_summary">"Зауыттық панель, руль, физикалық түймелер және жылдам әрекеттер панелі"</string>
+    <string name="settings_language_save_failed">Интерфейс тілін сақтау мүмкін болмады. Қайталап көріңіз.</string>
+    <string name="settings_section_home">Басты экран және карточкалар</string>
+    <string name="settings_section_home_summary">Қолданбалар торы, жұмыс үстелдері және зауыттық карточкалар</string>
+    <string name="settings_section_windows">Терезелер және дисплейлер</string>
+    <string name="settings_section_windows_summary">Қолданба терезелері, жолаушының жұмыс үстелі және виртуалды экран</string>
+    <string name="settings_section_buttons">Түймелер</string>
+    <string name="settings_section_buttons_summary">Рульдегі және басқа физикалық түймелердің әрекеттері</string>
     <string name="settings_section_voice">"Дауыс"</string>
     <string name="settings_section_voice_summary">"Тану, пәрмендер, жауаптар және сигналдар"</string>
     <string name="settings_section_sound">"Дыбыс және медиа"</string>
@@ -17,15 +18,15 @@
     <string name="settings_section_appearance">"Безендіру"</string>
     <string name="settings_section_appearance_summary">"Тақырып, акцент, мәтін, форма және ауысулар"</string>
     <string name="settings_section_language">"Тіл және енгізу"</string>
-    <string name="settings_section_language_summary">"Controls, зауыттық қолданбалар, Android аудармасы, аспаптар тақтасы және пернетақта"</string>
+    <string name="settings_section_language_summary">Controls, пернетақта, зауыттық қолданбалар мен Android аудармасы</string>
     <string name="settings_section_system">"Жүйе"</string>
     <string name="settings_section_system_summary">"Жаңартулар, резервтік көшірме, рұқсаттар, қосылу және қайта іске қосу"</string>
     <string name="settings_part_grid">"Қолданбалар торы"</string>
     <string name="settings_part_desktops">"Жұмыс үстелдері"</string>
     <string name="settings_part_cards">"Карточкалар"</string>
-    <string name="settings_part_factory_home">"Зауыттық басты экран"</string>
+    <string name="settings_part_factory_home">Медиа және ауа райы карточкалары</string>
     <string name="settings_part_app_windows">"Қосымшалар терезесі"</string>
-    <string name="settings_part_displays">"Виртуалды экран және аспап"</string>
+    <string name="settings_part_displays">Виртуалды экран</string>
     <string name="settings_part_panel">"Зауыттық панель"</string>
     <string name="settings_part_steering">"Руль"</string>
     <string name="settings_part_hardware">"Аппараттық батырмалар"</string>
@@ -49,7 +50,7 @@
     <string name="settings_search_empty">"Ештеңе табылмады."</string>
     <string name="settings_recent">"Жақында өзгертілгендер"</string>
     <string name="settings_my_routines">"Менің сценарийлерім"</string>
-    <string name="settings_factory_home_summary">"Орталық экранда штаттық лаунчердің карталары."</string>
+    <string name="settings_factory_home_summary">Орталық экрандағы медиа көздері және ауа райы.</string>
     <string name="settings_factory_home_unsupported">"Бұл прошивкада штаттық бас экранның қолданатын карточкалары жоқ."</string>
     <string name="settings_steering_unsupported">"Бұл магнитолдағы зауыттық басқару батырмаларын қайта белгілеу мүмкін емес."</string>
     <string name="settings_windows_unsupported">"Бұл Android нұсқасында терезе қызметі жоқ."</string>
@@ -72,4 +73,19 @@
     <string name="settings_part_vehicle_main">"Маражайлар, салондар және штаттық мәзірлер"</string>
     <string name="settings_part_automation_vehicle">"Фары мен жүргізу режимі"</string>
     <string name="settings_android_title">"Android"</string>
+
+    <string name="settings_group_screens">Экрандар және басқару</string>
+    <string name="settings_group_driving">Жүргізу және медиа</string>
+    <string name="settings_group_app">Қолданба және жүйе</string>
+    <string name="settings_section_driver">Аспаптар тақтасы</string>
+    <string name="settings_section_driver_summary">Сол жақ медиа аймағы, ойнатқыш, навигация және аударма</string>
+    <string name="settings_section_nav_bar">Зауыттық навигация жолағы</string>
+    <string name="settings_section_nav_bar_summary">Орталық және жолаушы экрандарындағы іске қосу таңбашалары</string>
+    <string name="settings_section_dock">Controls док-панелі</string>
+    <string name="settings_section_dock_summary">Жылдам әрекеттер, орны және автоматты жиналу</string>
+    <string name="settings_part_home_navigation">Басты экрандағы навигация карточкасы</string>
+    <string name="settings_part_driver_navigation">Сол жақ аймақтағы навигация</string>
+    <string name="settings_part_nav_assignments">Навигация жолағының таңбашалары</string>
+    <string name="settings_nav_window_insets">Қолданба терезелерінің жанындағы навигация жолағының орны</string>
+    <string name="settings_part_passenger_display">Жолаушы дисплейі</string>
 </resources>

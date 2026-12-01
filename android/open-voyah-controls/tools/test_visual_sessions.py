@@ -213,7 +213,7 @@ exit 0
             self.assertFalse((self.f.root / "signals").exists())
         self.assertNotEqual(0, self.f.run_script("boot-start.sh").returncode)
 
-    def test_first_main_injector_loss_quarantines_before_a_second_attachment(self):
+    def run_first_main_injector_loss(self, invalidate_session=False):
         self.process(810)
         self.process(811)
         source = self.f.sources["supervise.sh"]
@@ -225,14 +225,30 @@ sleep() { :; }
 '''
         command = '"$injector" -p "$target_pid" -s "$script" >> "$dir/hook.log" 2>&1 &'
         self.assertIn(command, main)
-        main = main.replace(command, '''[ -s "$dir/visual.session" ] || exit 85
-printf 'attach\\n' >> "$root/attachments"
-''' + command)
+        before_attach = '''[ -s "$dir/visual.session" ] || exit 85
+cat "$dir/visual.session" >> "$root/attachment-sessions"
+[ "$(wc -l < "$root/attachment-sessions")" -lt 2 ] || break
+'''
+        after_attach = '\nprintf "invalid\\n" > "$dir/visual.session"' if invalidate_session else ''
+        main = main.replace(command, before_attach + command + after_attach, 1)
         (self.f.base / "enabled").touch()
         result = subprocess.run([BASH, "-s"], input=prefix + overrides + 'if [ "$channel" = --verify-boot ]; then' + main,
                                 capture_output=True, text=True, timeout=20, env=os.environ)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual(["attach"], (self.f.base / "attachments").read_text().splitlines())
+        return (self.f.base / "attachment-sessions").read_text().splitlines()
+
+    def test_first_main_injector_loss_reuses_a_proven_visual_session(self):
+        sessions = self.run_first_main_injector_loss()
+        self.assertEqual(2, len(sessions))
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertTrue(sessions[0].startswith(f"{BOOT_ID}:811:100:"))
+        self.assertTrue((self.f.base / "enabled").exists())
+        self.assertFalse((self.f.base / "recovery.visual-pending").exists())
+
+    def test_first_main_injector_loss_quarantines_an_uncertain_session(self):
+        sessions = self.run_first_main_injector_loss(invalidate_session=True)
+        self.assertEqual(1, len(sessions))
+        self.assertTrue(sessions[0].startswith(f"{BOOT_ID}:811:100:"))
         self.assertTrue((self.f.base / "visual.session").exists())
         self.assertEqual(BOOT_ID, (self.f.base / "recovery.visual-pending").read_text().strip())
         self.assertFalse((self.f.base / "enabled").exists())

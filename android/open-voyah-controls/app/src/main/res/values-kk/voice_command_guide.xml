@@ -143,9 +143,9 @@
     <string name="voice_effect_open_passenger_window_command">Алдыңғы жолаушы терезесін ашуды сұрайды.</string>
     <string name="voice_effect_open_sunroof">Люкті ашуды сұрайды.</string>
     <string name="voice_effect_open_sunroof_ventilation">Люкті желдету қалпына қоюды сұрайды.</string>
-    <string name="voice_effect_open_sunroof_with_percent">Люкті 10–100 пайыз аралығында 10 пайыздық қадаммен ашуды сұрайды.</string>
+    <string name="voice_effect_open_sunroof_with_percent" formatted="false">Люкті 10–100 пайыз аралығында 10 пайыздық қадаммен ашуды сұрайды.</string>
     <string name="voice_effect_open_sunshade">Төбе пердесін ашуды сұрайды.</string>
-    <string name="voice_effect_open_sunshade_with_percent">Төбе пердесін 10–100 пайыз аралығында 10 пайыздық қадаммен ашуды сұрайды.</string>
+    <string name="voice_effect_open_sunshade_with_percent" formatted="false">Төбе пердесін 10–100 пайыз аралығында 10 пайыздық қадаммен ашуды сұрайды.</string>
     <string name="voice_effect_open_trunk_command">Электр жетекті жүксалғышты ашуды сұрайды.</string>
     <string name="voice_effect_position_lamp">Габарит шамдарын қосуды сұрайды.</string>
     <string name="voice_effect_power_hold">Үйлесімді микробағдарламада қуатты сақтап тұрудың зауыттық басқаруын ашады.</string>
@@ -156,14 +156,14 @@
     <string name="voice_effect_restart_music">«Музыка» пәрмені қолданбасының тапсырмасын тазалап, оны қайта ашады.</string>
     <string name="voice_effect_restart_navigator">«Навигатор» пәрмені қолданбасының тапсырмасын тазалап, оны қайта ашады.</string>
     <string name="voice_effect_save_mode">Батарея зарядын сақтау режимін сұрайды.</string>
-    <string name="voice_effect_save_mode_with_soc">Зарядты айтқан деңгейде, 25–80 пайыз аралығында 5 пайыздық қадаммен сақтауды сұрайды.</string>
+    <string name="voice_effect_save_mode_with_soc" formatted="false">Зарядты айтқан деңгейде, 25–80 пайыз аралығында 5 пайыздық қадаммен сақтауды сұрайды.</string>
     <string name="voice_effect_sentry">Зауыттық қызметке күзет режимі туралы сұрау жібереді. Нәтижені зауыттық экраннан тексеріңіз.</string>
-    <string name="voice_effect_set_brightness">Айтқан жарықтықты, 1–100 пайыз аралығында, жүргізуші мен жолаушы экрандарына және аспаптар панеліне бірден, синхронды реттеу қосулы кездегі зауыттық жүгірткілер сияқты сұрайды.</string>
+    <string name="voice_effect_set_brightness" formatted="false">Айтқан жарықтықты, 1–100 пайыз аралығында, жүргізуші мен жолаушы экрандарына және аспаптар панеліне бірден, синхронды реттеу қосулы кездегі зауыттық жүгірткілер сияқты сұрайды.</string>
     <string name="voice_effect_set_driver_temperature">Жүргізуші аймағына айтқан температураны, 16–30 °C аралығында қоюды сұрайды.</string>
     <string name="voice_effect_set_fan_speed">Алдыңғы желдеткіштің айтқан 1–8 жылдамдығын сұрайды.</string>
     <string name="voice_effect_set_passenger_temperature">Алдыңғы жолаушы аймағына айтқан температураны, 16–30 °C аралығында қоюды сұрайды.</string>
     <string name="voice_effect_set_temperature">Айтқан температураны, 16–30 °C аралығында, екі алдыңғы аймаққа бірден сұрайды: жүргізуші мен жолаушыға.</string>
-    <string name="voice_effect_set_volume">Медиа дыбысын айтқан пайызға, 0-ден 100 пайызға дейін қояды.</string>
+    <string name="voice_effect_set_volume" formatted="false">Медиа дыбысын айтқан пайызға, 0-ден 100 пайызға дейін қояды.</string>
     <string name="voice_effect_smoke_command">Жүргізуші терезесін сәл ашуды сұрайды. Терезе баптауларында саңылауды үлкейтуге болады.</string>
     <string name="voice_effect_snow_mode">«Қар» жүріс режимін сұрайды.</string>
     <string name="voice_effect_split">Бас құрылғы қолдаса, Android экранын бөлуді сұрайды.</string>

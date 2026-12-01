@@ -46,7 +46,6 @@ object MediaDuck {
     private const val UP_STEPS = 8
     private const val UP_INTERVAL_MS = 60L
     private const val COMMAND_WAIT_MS = 1000L
-    private const val RETRY_MS = 1000L
 
     private val handler: Handler by lazy { Handler(HandlerThread("media-duck").apply { start() }.looper) }
     @Volatile private var host: Host? = null
@@ -94,8 +93,12 @@ object MediaDuck {
         private val store = PreferencesDuckStore(app)
         private val machine = MediaDuckMachine(store)
         private val flags = if (oemPolicy()) OEM_KEEP_MUTE else 0
-        private val pendingEndRetries = mutableMapOf<DuckTrigger, Runnable>()
-        private var fade = 0
+        private val pendingBegins = mutableMapOf<DuckTrigger, MediaDuckRetry>()
+        private val ramp = MediaDuckRamp(machine,
+            volume = { if (pendingBegins.isEmpty()) volume() else null },
+            set = ::set, schedule = ::schedule,
+            onOwnerChange = { ControlsLog.info("media_duck", "event", "fade", "outcome", "owner_changed_volume") },
+        )
         private var started = false
         private var call = false
 
@@ -108,7 +111,7 @@ object MediaDuck {
                 val target = machine.recover(current, callActive(), settings())
                 if (target != null) {
                     ControlsLog.info("media_duck", "event", "recover", "outcome", if (machine.triggers.isEmpty()) "restore" else "call")
-                    fadeTo(target, UP_STEPS, UP_INTERVAL_MS)
+                    ramp.start(target, UP_STEPS, UP_INTERVAL_MS)
                 }
             }
             call = machine.triggers.contains(DuckTrigger.CALL)
@@ -136,7 +139,7 @@ object MediaDuck {
             } catch (failure: RuntimeException) {
                 return false
             }
-            fade++
+            ramp.cancel()
             machine.discard()
             if (!set(level)) return false
             ControlsLog.info("media_duck", "event", "startup_volume", "percent", wanted.percent, "level", level)
@@ -144,42 +147,54 @@ object MediaDuck {
         }
 
         fun begin(trigger: DuckTrigger) {
-            pendingEndRetries.remove(trigger)?.let(handler::removeCallbacks)
-            val current = volume() ?: return
-            val target = machine.start(trigger, current, minimum(), settings()) ?: return
-            ControlsLog.info("media_duck", "event", "lower", "trigger", trigger.name.lowercase(), "from", current, "to", target)
-            fadeTo(target, DOWN_STEPS, DOWN_INTERVAL_MS)
+            pendingBegins.remove(trigger)?.cancel()
+            if (trigger in machine.triggers || !settings().allows(trigger)) return
+            val current = volume()
+            if (current != null) {
+                beginAt(trigger, current)
+            } else if (machine.ducked) {
+                // A new trigger can keep an owned level low while the audio policy restarts.
+                val retry = MediaDuckRetry(::schedule)
+                pendingBegins[trigger] = retry
+                retry.start(delayFirst = true) {
+                    val level = volume() ?: return@start false
+                    pendingBegins.remove(trigger)
+                    beginAt(trigger, level)
+                    true
+                }
+            }
         }
 
-        fun end(trigger: DuckTrigger, retry: Boolean = true) {
-            pendingEndRetries.remove(trigger)?.let(handler::removeCallbacks)
-            val current = volume()
-            if (current == null) {
-                // The audio policy may be restarting. A new begin cancels the previous end's retry.
-                if (retry && trigger in machine.triggers) {
-                    val task = Runnable { end(trigger, retry = false) }
-                    pendingEndRetries[trigger] = task
-                    handler.postDelayed(task, RETRY_MS)
-                }
-                return
-            }
+        private fun beginAt(trigger: DuckTrigger, current: Int) {
+            val wasRestoring = machine.ducked && machine.triggers.isEmpty()
+            val target = machine.start(trigger, current, minimum(), settings())
+            if (wasRestoring && trigger in machine.triggers) ramp.cancel()
+            if (target == null) return
+            ControlsLog.info("media_duck", "event", "lower", "trigger", trigger.name.lowercase(), "from", current, "to", target)
+            ramp.start(target, DOWN_STEPS, DOWN_INTERVAL_MS)
+        }
+
+        fun end(trigger: DuckTrigger) {
+            pendingBegins.remove(trigger)?.cancel()
+            if (trigger !in machine.triggers) return
             val wasDucked = machine.ducked
-            val target = machine.stop(trigger, current)
+            val target = machine.stop(trigger, volume())
             if (target != null) {
                 ControlsLog.info("media_duck", "event", "restore", "trigger", trigger.name.lowercase(), "to", target)
-                fadeTo(target, UP_STEPS, UP_INTERVAL_MS)
+                ramp.start(target, UP_STEPS, UP_INTERVAL_MS)
             } else if (wasDucked && !machine.ducked) {
                 // Already at the saved level, or the owner set another one: either way nothing fades back.
-                fade++
+                ramp.cancel()
                 ControlsLog.info("media_duck", "event", "restore", "trigger", trigger.name.lowercase(), "outcome", "no_fade")
             }
         }
 
         fun command(relative: Boolean) {
             if (!machine.ducked) return
-            fade++
-            val current = volume() ?: return
-            val level = machine.command(relative, current)
+            pendingBegins.values.forEach(MediaDuckRetry::cancel)
+            pendingBegins.clear()
+            ramp.cancel()
+            val level = machine.command(relative, volume())
             if (level != null) set(level)
             ControlsLog.info("media_duck", "event", "command", "outcome", "owner_level")
         }
@@ -191,28 +206,8 @@ object MediaDuck {
             if (active) begin(DuckTrigger.CALL) else end(DuckTrigger.CALL)
         }
 
-        private fun fadeTo(target: Int, steps: Int, interval: Long) {
-            val generation = ++fade
-            val from = volume() ?: return
-            val levels = rampLevels(from, target, steps)
-            if (levels.isEmpty()) {
-                machine.reached(from)
-                return
-            }
-            fun step(index: Int) {
-                if (generation != fade) return
-                val current = volume() ?: return
-                if (!machine.owns(current)) {
-                    ControlsLog.info("media_duck", "event", "fade", "outcome", "owner_changed_volume")
-                    return
-                }
-                val level = levels[index]
-                if (!set(level)) return
-                machine.applied(level)
-                if (index == levels.lastIndex) machine.reached(level)
-                else handler.postDelayed({ step(index + 1) }, interval)
-            }
-            step(0)
+        private fun schedule(delay: Long, block: () -> Unit) {
+            handler.postDelayed({ block() }, delay)
         }
 
         private fun settings() = try {
@@ -287,5 +282,80 @@ object MediaDuck {
             const val DUCKED = "ducked"
             const val STARTUP_BOOT = "startupBoot"
         }
+    }
+}
+
+/** The latest operation owns the retry. A failed audio call is retried with capped backoff. */
+internal class MediaDuckRetry(private val schedule: (Long, () -> Unit) -> Unit) {
+    private var generation = 0L
+
+    fun cancel() {
+        generation++
+    }
+
+    fun start(delayFirst: Boolean = false, operation: () -> Boolean) {
+        val owner = ++generation
+        fun attempt(delay: Long) {
+            if (generation == owner && !operation()) {
+                schedule(delay) { attempt((delay * 2).coerceAtMost(MAX_DELAY_MS)) }
+            }
+        }
+        if (delayFirst) schedule(INITIAL_DELAY_MS) { attempt(INITIAL_DELAY_MS * 2) }
+        else attempt(INITIAL_DELAY_MS)
+    }
+
+    private companion object {
+        const val INITIAL_DELAY_MS = 1_000L
+        const val MAX_DELAY_MS = 30_000L
+    }
+}
+
+/** Applies each fade step only while the current volume still belongs to the same duck. */
+internal class MediaDuckRamp(
+    private val machine: MediaDuckMachine,
+    private val volume: () -> Int?,
+    private val set: (Int) -> Boolean,
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val onOwnerChange: () -> Unit,
+) {
+    private val retry = MediaDuckRetry(schedule)
+    private var generation = 0L
+
+    fun cancel() {
+        generation++
+        retry.cancel()
+    }
+
+    fun start(target: Int, steps: Int, interval: Long) {
+        cancel()
+        val owner = generation
+        retry.start plan@{
+            val from = volume() ?: return@plan false
+            if (!owns(from)) return@plan true
+            val levels = rampLevels(from, target, steps)
+            if (levels.isEmpty()) machine.reached(from)
+            else step(levels, 0, interval, owner)
+            true
+        }
+    }
+
+    private fun step(levels: List<Int>, index: Int, interval: Long, owner: Long) {
+        if (generation != owner) return
+        retry.start apply@{
+            val current = volume() ?: return@apply false
+            if (!owns(current)) return@apply true
+            val level = levels[index]
+            if (!set(level)) return@apply false
+            machine.applied(level)
+            if (index == levels.lastIndex) machine.reached(level)
+            else schedule(interval) { step(levels, index + 1, interval, owner) }
+            true
+        }
+    }
+
+    private fun owns(current: Int): Boolean {
+        if (machine.owns(current)) return true
+        onOwnerChange()
+        return false
     }
 }

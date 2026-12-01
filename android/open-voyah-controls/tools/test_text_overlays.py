@@ -190,7 +190,11 @@ class DictionaryTest(unittest.TestCase):
             target = kazakh[name]
             self.assertEqual(source.attrib, target.attrib, name)
             self.assertTrue(target.text and target.text.strip(), name)
-            self.assertEqual(overlays.specifiers(source.text), overlays.specifiers(target.text), name)
+            source_formats, target_formats = overlays.specifiers(source.text), overlays.specifiers(target.text)
+            # Android lets translators reorder fully indexed arguments to match the target language.
+            if all(re.match(r'%[1-9][0-9]*\$', specifier) for specifier in source_formats + target_formats):
+                source_formats, target_formats = sorted(source_formats), sorted(target_formats)
+            self.assertEqual(source_formats, target_formats, name)
 
     def test_default_targets_have_tables(self):
         packages, targets, digest = overlays.load_tables('ru')

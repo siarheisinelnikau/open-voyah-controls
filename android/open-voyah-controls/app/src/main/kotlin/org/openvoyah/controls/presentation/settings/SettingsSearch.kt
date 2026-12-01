@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import org.openvoyah.controls.R
@@ -38,13 +40,17 @@ internal enum class SettingsPartId(val section: SettingsSection, val title: Int,
     HOME_GRID(SettingsSection.HOME_SCREEN, R.string.settings_part_grid, CockpitIcon.APPS),
     HOME_DESKTOPS(SettingsSection.HOME_SCREEN, R.string.settings_part_desktops, CockpitIcon.HOME),
     HOME_CARDS(SettingsSection.HOME_SCREEN, R.string.settings_part_cards, CockpitIcon.APPS),
+    HOME_FACTORY_NAVIGATION(SettingsSection.HOME_SCREEN, R.string.settings_part_home_navigation, CockpitIcon.HOME),
     HOME_FACTORY(SettingsSection.HOME_SCREEN, R.string.settings_part_factory_home, CockpitIcon.FIRMWARE),
+    DRIVER_MEDIA(SettingsSection.DRIVER_DISPLAY, R.string.driver_media_heading, CockpitIcon.PLAY),
+    DRIVER_NAVIGATION(SettingsSection.DRIVER_DISPLAY, R.string.settings_part_driver_navigation, CockpitIcon.DISPLAY),
+    DRIVER_LANGUAGE(SettingsSection.DRIVER_DISPLAY, R.string.cluster_title, CockpitIcon.LANGUAGE),
     WINDOWS_APPS(SettingsSection.WINDOWS, R.string.settings_part_app_windows, CockpitIcon.DISPLAY),
+    WINDOWS_PASSENGER(SettingsSection.WINDOWS, R.string.passenger_workspace_title, CockpitIcon.DISPLAY),
     WINDOWS_DISPLAYS(SettingsSection.WINDOWS, R.string.settings_part_displays, CockpitIcon.DISPLAY),
-    BUTTONS_PANEL(SettingsSection.BUTTONS, R.string.settings_part_panel, CockpitIcon.BUTTONS),
+    NAV_BAR_ASSIGNMENTS(SettingsSection.NAV_BAR, R.string.settings_part_nav_assignments, CockpitIcon.NAV_BAR),
     BUTTONS_STEERING(SettingsSection.BUTTONS, R.string.settings_part_steering, CockpitIcon.CAR),
     BUTTONS_HARDWARE(SettingsSection.BUTTONS, R.string.settings_part_hardware, CockpitIcon.SETTINGS),
-    BUTTONS_DOCK(SettingsSection.BUTTONS, R.string.settings_part_dock, CockpitIcon.APPS),
     SOUND_STARTUP(SettingsSection.SOUND, R.string.settings_part_startup_volume, CockpitIcon.PLAY),
     SOUND_DUCKING(SettingsSection.SOUND, R.string.settings_part_ducking, CockpitIcon.VOICE),
     SOUND_MEDIA(SettingsSection.SOUND, R.string.settings_part_media, CockpitIcon.PLAY),
@@ -85,13 +91,41 @@ internal fun settingsPart(id: SettingsPartId, content: @Composable androidx.comp
  * the part of a section page. The labels are the ones the setting carries on screen.
  */
 internal data class SettingsEntry(val title: Int, val section: SettingsSection, val part: SettingsPartId? = null,
-                                  val route: ControlsRoute = section.route)
+                                  val route: ControlsRoute = section.route, val alias: Int? = null)
+
+internal data class SettingsSearchCapabilities(
+    val factoryHomeCards: Boolean = true,
+    val homeCardActivity: Boolean = true,
+    val driverNavigator: Boolean = true,
+    val passengerWorkspace: Boolean = true,
+    val navBarTitles: List<Int> = emptyList(),
+) {
+    fun shows(entry: SettingsEntry): Boolean = when (entry.part) {
+        SettingsPartId.HOME_FACTORY -> factoryHomeCards
+        SettingsPartId.HOME_FACTORY_NAVIGATION -> factoryHomeCards &&
+            (homeCardActivity || entry.title !in HOME_ACTIVITY_TITLES)
+        SettingsPartId.DRIVER_NAVIGATION -> driverNavigator || entry.title !in DRIVER_NAVIGATOR_TITLES
+        SettingsPartId.WINDOWS_PASSENGER -> passengerWorkspace || entry.title == SettingsPartId.WINDOWS_PASSENGER.title
+        else -> true
+    }
+}
+
+private val HOME_ACTIVITY_TITLES = setOf(R.string.home_card_activity, R.string.home_card_activity_dpi)
+private val DRIVER_NAVIGATOR_TITLES = setOf(R.string.driver_navigator_open, R.string.driver_navigator_close)
 
 private fun entries(part: SettingsPartId, vararg titles: Int) = titles.map { SettingsEntry(it, part.section, part) }
 private fun page(section: SettingsSection, route: ControlsRoute, vararg titles: Int) =
     titles.map { SettingsEntry(it, section, null, route) }
 
 internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
+    addAll(SettingsSection.entries.map { section ->
+        val alias = when (section) {
+            SettingsSection.NAV_BAR -> R.string.settings_part_panel
+            SettingsSection.DOCK -> R.string.settings_part_dock
+            else -> null
+        }
+        SettingsEntry(section.title, section, alias = alias)
+    })
     addAll(entries(SettingsPartId.HOME_GRID, R.string.apps_grid_tile_size, R.string.apps_grid_columns, R.string.apps_grid_icon_style,
         R.string.apps_grid_show_labels, R.string.apps_grid_sort_order, R.string.apps_grid_shortcuts, R.string.apps_grid_hidden_apps,
         R.string.apps_grid_show_search_field, R.string.apps_grid_hide_by_default))
@@ -100,28 +134,43 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
         R.string.apps_wallpaper_title, R.string.appearance_wallpaper_dimming, R.string.desktop_layouts_settings))
     addAll(entries(SettingsPartId.HOME_CARDS, R.string.desktop_info_settings, R.string.apps_grid_card_placement,
         R.string.apps_grid_card_outlines))
-    addAll(entries(SettingsPartId.HOME_FACTORY, R.string.home_card_activity, R.string.home_card_activity_dpi,
-        R.string.home_navigator_card, R.string.home_navigator_widget_scale,
-        R.string.home_navigator_widget_settings, R.string.home_weather_card, R.string.home_weather_city,
-        R.string.home_media_card_apps, R.string.home_media_card_hide_online, R.string.home_cluster_card_apps,
-        R.string.driver_media_heading, R.string.driver_media_layout, R.string.driver_navigation_card,
+    addAll(entries(SettingsPartId.HOME_FACTORY_NAVIGATION, R.string.home_card_activity, R.string.home_card_activity_dpi,
+        R.string.home_navigator_card, R.string.home_navigator_widget_scale, R.string.home_navigator_widget_settings))
+    addAll(entries(SettingsPartId.HOME_FACTORY, R.string.home_weather_card, R.string.home_weather_city,
+        R.string.home_media_card_apps, R.string.home_media_card_hide_online))
+    addAll(entries(SettingsPartId.DRIVER_MEDIA, R.string.driver_media_heading, R.string.home_cluster_card_apps,
+        R.string.driver_media_layout))
+    addAll(entries(SettingsPartId.DRIVER_NAVIGATION, R.string.driver_navigation_card,
         R.string.driver_navigator_open, R.string.driver_navigator_close))
+    addAll(entries(SettingsPartId.DRIVER_LANGUAGE, R.string.cluster_title, R.string.cluster_inspect,
+        R.string.cluster_import, R.string.cluster_prepare, R.string.cluster_export, R.string.cluster_apply,
+        R.string.cluster_restore))
     addAll(entries(SettingsPartId.WINDOWS_APPS, R.string.window_hook_title, R.string.app_display_defaults_title,
         R.string.window_swipe_title, R.string.window_strip_title, R.string.settings_app_scale_hint_title))
+    addAll(entries(SettingsPartId.WINDOWS_PASSENGER, R.string.passenger_workspace_title, R.string.passenger_workspace_settings,
+        R.string.passenger_workspace_startup, R.string.passenger_workspace_compact, R.string.passenger_workspace_clock,
+        R.string.passenger_workspace_date))
     addAll(entries(SettingsPartId.WINDOWS_DISPLAYS, R.string.virtual_display, R.string.display_density,
-        R.string.display_preview_details, R.string.display_preview_arrangement, R.string.display_navigation))
-    addAll(entries(SettingsPartId.BUTTONS_PANEL, R.string.ui_69, R.string.ui_67))
+        R.string.display_preview_details, R.string.display_preview_arrangement, R.string.display_navigation,
+        R.string.display_preview_show_navigation, R.string.display_preview_show_media, R.string.display_preview_media_source,
+        R.string.display_preview_show_playback_progress, R.string.display_preview_show_album_artwork,
+        R.string.display_preview_show_transport_controls))
+    addAll(entries(SettingsPartId.NAV_BAR_ASSIGNMENTS, R.string.ui_69, R.string.ui_67))
     addAll(entries(SettingsPartId.BUTTONS_STEERING, R.string.oem_steering))
     addAll(entries(SettingsPartId.BUTTONS_HARDWARE, R.string.ui_43, R.string.ui_44, R.string.ui_53, R.string.ui_54, R.string.ui_55,
         R.string.ui_62, R.string.button_service_enable))
-    addAll(entries(SettingsPartId.BUTTONS_DOCK, R.string.quick_actions_title, R.string.quick_actions_enabled,
+    addAll(page(SettingsSection.DOCK, ControlsRoute.QUICK_ACTIONS, R.string.quick_actions_title, R.string.quick_actions_enabled,
         R.string.quick_actions_collapse_after_use, R.string.quick_actions_headlight_indicator, R.string.quick_actions_hide_on_virtual_display,
-        R.string.quick_actions_idle_collapse))
+        R.string.quick_actions_idle_collapse, R.string.quick_actions_area, R.string.quick_actions_side,
+        R.string.quick_actions_compact_edge, R.string.quick_actions_wide_width, R.string.quick_actions_rail_alignment,
+        R.string.quick_actions_headlight_content, R.string.quick_actions_headlight_tap,
+        R.string.quick_actions_apps_destination))
     addAll(page(SettingsSection.VOICE, ControlsRoute.VOICE, R.string.voice_options_title, R.string.quick_voice_try,
         R.string.voice_recognition, R.string.voice_language, R.string.voice_recognition_engine, R.string.voice_online_title,
         R.string.default_levels, R.string.window_options, R.string.voice_vehicle_commands, R.string.voice_audio_settings,
         R.string.voice_spoken_feedback, R.string.voice_offline_voice, R.string.voice_ready_cue, R.string.voice_end_listening_cue,
         R.string.voice_capture_popup, R.string.ui_181))
+    addAll(page(SettingsSection.VOICE, ControlsRoute.VOICE_CATALOG, R.string.ui_34))
     addAll(entries(SettingsPartId.SOUND_STARTUP, R.string.voice_startup_volume, R.string.voice_startup_volume_level,
         R.string.appearance_limit_media_on_launch))
     addAll(entries(SettingsPartId.SOUND_DUCKING, R.string.voice_duck_media, R.string.voice_duck_calls, R.string.voice_duck_level))
@@ -148,7 +197,7 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
     addAll(entries(SettingsPartId.APPEARANCE_MOTION, R.string.appearance_animate_routes, R.string.appearance_transition_speed))
     addAll(entries(SettingsPartId.LANGUAGE_APP, R.string.cockpit_language, R.string.keyboard_title))
     addAll(entries(SettingsPartId.LANGUAGE_FACTORY, R.string.text_overlays_title, R.string.firmware_translation_heading,
-        R.string.cockpit_dictionary_russian, R.string.translation_import, R.string.cluster_title))
+        R.string.cockpit_dictionary_russian, R.string.translation_import))
     addAll(entries(SettingsPartId.SYSTEM_UPDATES, R.string.updates_title, R.string.ui_61))
     addAll(entries(SettingsPartId.SYSTEM_PERMISSIONS, R.string.action_permissions_title))
     addAll(entries(SettingsPartId.SYSTEM_BACKUP, R.string.settings_archive_export, R.string.settings_archive_import))
@@ -162,15 +211,36 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = buildList {
     addAll(entries(SettingsPartId.SYSTEM_COMPANIONS, R.string.companion_youtube, R.string.companion_music, R.string.companion_radio))
 }
 
-/** Settings whose label, part or section contains every word of [query], in the order of the Settings page. */
-internal fun searchSettings(query: String, label: (Int) -> String = UiText::get): List<SettingsEntry> {
-    val words = query.lowercase(Locale.ROOT).split(' ').filter { it.isNotBlank() }
+/** Settings whose labels contain every word of [query]. Section titles are searchable entries of their own. */
+internal fun searchSettings(
+    query: String,
+    label: (Int) -> String = UiText::get,
+    capabilities: SettingsSearchCapabilities = SettingsSearchCapabilities(),
+): List<SettingsEntry> {
+    fun normalize(text: String) = text.lowercase(Locale.ROOT).replace('ё', 'е')
+    val words = normalize(query).trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     if (words.isEmpty()) return emptyList()
-    return SETTINGS_INDEX.filter { entry ->
-        val text = (label(entry.title) + " " + (entry.part?.let { label(it.title) } ?: "")).lowercase(Locale.ROOT)
-            .replace('ё', 'е')
-        words.all { text.contains(it.replace('ё', 'е')) }
-    }.distinctBy { it.title to it.route }
+    val exactQuery = words.joinToString(" ")
+    fun matches(text: String): Boolean = normalize(text).let { value -> words.all(value::contains) }
+
+    // A matching group entry already takes the user to that group. Keep separately matching setting labels.
+    val index = SETTINGS_INDEX.filter(capabilities::shows) +
+        entries(SettingsPartId.NAV_BAR_ASSIGNMENTS, *capabilities.navBarTitles.toIntArray())
+    val shownGroups = index.filter { it.title == it.part?.title && matches(label(it.title)) }
+        .mapNotNullTo(mutableSetOf()) { it.part }
+    val shownSections = SettingsSection.entries.filterTo(mutableSetOf()) { matches(label(it.title)) }
+    return index.mapNotNull { entry ->
+        val title = label(entry.title)
+        val alias = entry.alias?.let(label)
+        val context = listOfNotNull(title, entry.part?.let { label(it.title) }, label(entry.section.title)).joinToString(" ")
+        val relevance = when {
+            normalize(title) == exactQuery || alias?.let(::normalize) == exactQuery -> 0
+            matches(title) || alias?.let(::matches) == true -> 1
+            entry.part !in shownGroups && entry.section !in shownSections && matches(context) -> 2
+            else -> return@mapNotNull null
+        }
+        entry to relevance
+    }.sortedBy { it.second }.map { it.first }.distinctBy { it.title to it.route }
 }
 
 /** "Section · part" under a search result or a recent change. */
@@ -179,7 +249,7 @@ internal fun SettingsEntry.place(label: (Int) -> String = UiText::get): String =
         .distinct().joinToString(" · ")
 
 internal fun routeTitle(route: ControlsRoute): Int? = when (route) {
-    ControlsRoute.QUICK_ACTIONS -> R.string.quick_actions_title
+    ControlsRoute.VOICE_CATALOG -> R.string.ui_34
     ControlsRoute.ROUTINES -> R.string.routines_title
     ControlsRoute.SEAT_MEMORY -> R.string.vehicle_seat_memory
     ControlsRoute.SERVICE_REMINDER -> R.string.service_reminder_title
@@ -199,29 +269,30 @@ internal fun routeTitle(route: ControlsRoute): Int? = when (route) {
 
 /** The section a page belongs to, for the recent changes and the search results. */
 internal fun sectionOf(route: ControlsRoute): SettingsSection? = SettingsSection.of(route) ?: when (route) {
-    ControlsRoute.QUICK_ACTIONS -> SettingsSection.BUTTONS
+    ControlsRoute.VOICE_CATALOG -> SettingsSection.VOICE
     ControlsRoute.DISPLAY -> SettingsSection.WINDOWS
     ControlsRoute.SEAT_MEMORY, ControlsRoute.SERVICE_REMINDER, ControlsRoute.FACTORY_ASSISTANCE,
     ControlsRoute.TRIPS -> SettingsSection.VEHICLE
     ControlsRoute.ROUTINES, ControlsRoute.SEASONAL_CLIMATE, ControlsRoute.CONDITIONAL_RULES -> SettingsSection.AUTOMATION
-    ControlsRoute.TEXT_OVERLAYS, ControlsRoute.CLUSTER, ControlsRoute.KEYBOARD -> SettingsSection.LANGUAGE
+    ControlsRoute.CLUSTER -> SettingsSection.DRIVER_DISPLAY
+    ControlsRoute.TEXT_OVERLAYS, ControlsRoute.KEYBOARD -> SettingsSection.LANGUAGE
     ControlsRoute.ACTION_PERMISSIONS, ControlsRoute.UPDATES, ControlsRoute.DIAGNOSTICS -> SettingsSection.SYSTEM
     else -> null
 }
 
 /**
- * The Settings page: search, the recent changes and the ten sections. [open] receives the part a search result or a
+ * The Settings page: search, recent changes and the task catalog. [open] receives the part a search result or a
  * recent change selects.
  */
 @Composable
-internal fun SettingsHub(open: (ControlsRoute, String?) -> Unit) {
+internal fun SettingsHub(capabilities: SettingsSearchCapabilities, open: (ControlsRoute, String?) -> Unit) {
     val layout = LocalCockpitLayout.current
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     val recent = remember(context) { RecentSettings(context).read() }
     CockpitTextField(query, { query = it.take(60) }, UiText.get(R.string.settings_search), Modifier.fillMaxWidth().testTag("settings_search"))
     if (query.isNotBlank()) {
-        val found = searchSettings(query)
+        val found = searchSettings(query, capabilities = capabilities)
         if (found.isEmpty()) {
             Text(UiText.get(R.string.settings_search_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -231,30 +302,34 @@ internal fun SettingsHub(open: (ControlsRoute, String?) -> Unit) {
         }
         return
     }
-    if (recent.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(layout.spacing(6.dp))) {
-            Text(UiText.get(R.string.settings_recent), style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                recent.forEach { change ->
-                    CockpitAction(change.label(), { open(change.route, change.part?.name) }, Modifier.testTag("settings_recent"))
+    val spacing = Arrangement.spacedBy(layout.spacing(12.dp))
+    val wideEnough = layout.columnsMinimum(740.dp, LocalDensity.current.fontScale, layout.navigationLabelScale)
+    SettingsGroup.entries.forEach { group ->
+        Column(verticalArrangement = Arrangement.spacedBy(layout.spacing(8.dp))) {
+            Text(UiText.get(group.title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= wideEnough) 2 else 1
+                Column(verticalArrangement = spacing) {
+                    group.sections.asList().chunked(columns).forEach { row ->
+                        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spacing) {
+                            row.forEach { section ->
+                                HomeActionRow(UiText.get(section.title), UiText.get(section.summary), section.icon,
+                                    { open(section.route, null) },
+                                    Modifier.weight(1f).fillMaxHeight().testTag("settings_section_" + section.name))
+                            }
+                            if (columns == 2 && row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
     }
-    val spacing = Arrangement.spacedBy(layout.spacing(12.dp))
-    val wideEnough = layout.columnsMinimum(740.dp, LocalDensity.current.fontScale, layout.navigationLabelScale)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = if (maxWidth >= wideEnough) 2 else 1
-        Column(verticalArrangement = spacing) {
-            SettingsSection.entries.chunked(columns).forEach { row ->
-                // Both tiles of a row take the taller one's height, also when one summary needs fewer lines.
-                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spacing) {
-                    row.forEach { section ->
-                        HomeActionRow(UiText.get(section.title), UiText.get(section.summary), section.icon,
-                            { open(section.route, null) },
-                            Modifier.weight(1f).fillMaxHeight().testTag("settings_section_" + section.name))
-                    }
-                    if (columns == 2 && row.size == 1) Spacer(Modifier.weight(1f))
+    if (recent.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(layout.spacing(6.dp))) {
+            Text(UiText.get(R.string.settings_recent), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                recent.forEach { change ->
+                    CockpitAction(change.label(), { open(change.route, change.part?.name) }, Modifier.testTag("settings_recent"))
                 }
             }
         }

@@ -118,7 +118,7 @@ What still needs the PC (**Install** in the Windows installer, which runs `rollb
 
 A PC `rollback` also disables the root channel, so Controls cannot undo it.
 
-While a revocation of the current boot waits for the next restart, Controls says so in red in Settings → System → About and restart (with **Restart the system** beside it) and above the connection status in Settings → System → Connection and Settings → Buttons → Factory panel: Open Voyah Controls is paused for safety and restores itself after the next system restart. The check reads the recovery markers through the root channel when those pages open and after **Restore**.
+While a revocation of the current boot waits for the next restart, Controls says so in red in Settings → System → About and restart (with **Restart the system** beside it) and above the connection status in Settings → System → Connection and Settings → Factory nav bar: Open Voyah Controls is paused for safety and restores itself after the next system restart. The check reads the recovery markers through the root channel when those pages open and after **Restore**.
 
 ## Validate rollback before driving
 

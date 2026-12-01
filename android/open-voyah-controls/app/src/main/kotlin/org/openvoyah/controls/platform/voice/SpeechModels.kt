@@ -247,7 +247,7 @@ internal object SpeechModels {
                 is ZipformerSpeechModel -> ZipformerDecoder(model, grammar)
             }
         },
-        reset = SpeechDecoder::reset,
+        reset = { it.reset() },
         clock = SystemClock::elapsedRealtime,
         report = { step ->
             val fields = arrayOf<Any?>("trigger", step.trigger, "outcome", step.outcome, "model", step.key,

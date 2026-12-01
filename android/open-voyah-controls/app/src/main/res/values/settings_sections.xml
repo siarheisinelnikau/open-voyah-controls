@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_section_home">Home screen and apps</string>
-    <string name="settings_section_home_summary">App grid, desktops, cards and the factory home screen</string>
-    <string name="settings_section_windows">Windows and screens</string>
-    <string name="settings_section_windows_summary">App scale, window swipe and the virtual display</string>
-    <string name="settings_section_buttons">Buttons and quick access</string>
-    <string name="settings_section_buttons_summary">Launcher panel, steering wheel, hardware buttons and the quick action bar</string>
+    <string name="settings_language_save_failed">Could not save the interface language. Try again.</string>
+    <string name="settings_section_home">Home and cards</string>
+    <string name="settings_section_home_summary">App grid, desktops and factory home cards</string>
+    <string name="settings_section_windows">Windows and displays</string>
+    <string name="settings_section_windows_summary">App windows, passenger workspace and virtual display</string>
+    <string name="settings_section_buttons">Buttons</string>
+    <string name="settings_section_buttons_summary">Steering wheel and hardware button assignments</string>
     <string name="settings_section_voice">Voice</string>
     <string name="settings_section_voice_summary">Recognition, commands, replies and signals</string>
     <string name="settings_section_sound">Sound and media</string>
@@ -17,16 +18,16 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_section_appearance_summary">Theme, accent, text, shapes and transitions</string>
     <string name="settings_section_language">Language and input</string>
-    <string name="settings_section_language_summary">Controls, factory apps, Android translation, cluster and keyboard</string>
+    <string name="settings_section_language_summary">Controls, keyboard and translations for factory apps and Android</string>
     <string name="settings_section_system">System</string>
     <string name="settings_section_system_summary">Updates, backup, allowed actions, connection and restarts</string>
 
     <string name="settings_part_grid">App grid</string>
     <string name="settings_part_desktops">Desktops</string>
     <string name="settings_part_cards">Cards</string>
-    <string name="settings_part_factory_home">Factory home screen</string>
+    <string name="settings_part_factory_home">Home media and weather cards</string>
     <string name="settings_part_app_windows">App windows</string>
-    <string name="settings_part_displays">Virtual display and cluster</string>
+    <string name="settings_part_displays">Virtual display</string>
     <string name="settings_part_panel">Launcher panel</string>
     <string name="settings_part_steering">Steering wheel</string>
     <string name="settings_part_hardware">Hardware buttons</string>
@@ -52,7 +53,7 @@
     <string name="settings_recent">Recently changed</string>
     <string name="settings_my_routines">My routines</string>
 
-    <string name="settings_factory_home_summary">Cards of the factory launcher on the central display.</string>
+    <string name="settings_factory_home_summary">Media sources and weather on the central display.</string>
     <string name="settings_factory_home_unsupported">This firmware has no supported factory home screen cards.</string>
     <string name="settings_steering_unsupported">The factory steering wheel keys cannot be reassigned on this head unit.</string>
     <string name="settings_windows_unsupported">The window service is not available on this Android version.</string>
@@ -75,4 +76,19 @@
     <string name="settings_part_vehicle_main">Headlights, cabin and factory menus</string>
     <string name="settings_part_automation_vehicle">Lights and driving mode</string>
     <string name="settings_android_title">Android</string>
+
+    <string name="settings_group_screens">Displays and controls</string>
+    <string name="settings_group_driving">Driving and media</string>
+    <string name="settings_group_app">App and system</string>
+    <string name="settings_section_driver">Instrument cluster</string>
+    <string name="settings_section_driver_summary">Left media area, player, navigation and translation</string>
+    <string name="settings_section_nav_bar">Factory nav bar</string>
+    <string name="settings_section_nav_bar_summary">Launcher shortcuts on the central and passenger screens</string>
+    <string name="settings_section_dock">Controls dock</string>
+    <string name="settings_section_dock_summary">Quick actions, position and auto-collapse</string>
+    <string name="settings_part_home_navigation">Home navigation card</string>
+    <string name="settings_part_driver_navigation">Navigation in the left area</string>
+    <string name="settings_part_nav_assignments">Nav bar shortcuts</string>
+    <string name="settings_nav_window_insets">Nav bar space for app windows</string>
+    <string name="settings_part_passenger_display">Passenger display</string>
 </resources>

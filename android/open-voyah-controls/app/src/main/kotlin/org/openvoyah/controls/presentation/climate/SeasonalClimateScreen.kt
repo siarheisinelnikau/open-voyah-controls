@@ -48,14 +48,16 @@ import org.openvoyah.controls.presentation.theme.CockpitTextField
 import org.openvoyah.controls.presentation.theme.LocalCockpitLayout
 import org.openvoyah.controls.presentation.theme.LocalCockpitMotion
 import org.openvoyah.controls.presentation.theme.cockpitSwap
+import org.openvoyah.controls.presentation.voice.VoiceCatalogAction
+import org.openvoyah.controls.presentation.voice.VoiceCatalogLink
 
 @Composable
-internal fun SeasonalClimateDestination(model: SeasonalClimateViewModel, back: () -> Unit) {
+internal fun SeasonalClimateDestination(model: SeasonalClimateViewModel, back: () -> Unit, openVoice: (VoiceCatalogLink) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     var editing by rememberSaveable { mutableStateOf<ClimateSeason?>(null) }
     LifecycleResumeEffect(model) { onPauseOrDispose { model.dismissConfirmation() } }
     BackHandler(editing != null) { editing = null }
-    SeasonalClimateScreen(state, editing, { editing = it }, back, model::savePreset, model::requestApply)
+    SeasonalClimateScreen(state, editing, { editing = it }, back, model::savePreset, model::requestApply, openVoice)
     state.confirmation?.let { pending ->
         CockpitAlertDialog(onDismissRequest = model::dismissConfirmation,
             title = { Text(text(R.string.seasonal_climate_confirm_title)) },
@@ -75,6 +77,7 @@ internal fun SeasonalClimateScreen(
     back: () -> Unit,
     save: (ClimateSeason, SeasonalClimatePreset) -> Unit,
     requestApply: (ClimateSeason) -> Unit,
+    openVoice: (VoiceCatalogLink) -> Unit,
 ) {
     val settings = state.settings
     val selected = editing?.takeIf { settings != null }
@@ -95,6 +98,7 @@ internal fun SeasonalClimateScreen(
                     })
                     if (state.approved.size != ClimateSeason.entries.size)
                         CockpitFeedback(text(R.string.seasonal_climate_unreviewed))
+                    VoiceCatalogAction(VoiceCatalogLink.CLIMATE, R.string.voice_guide_group_climate, openVoice)
                 } else key(season, settings) {
                     SeasonalClimateEditor(season, settings, state.form.busy, save)
                 }

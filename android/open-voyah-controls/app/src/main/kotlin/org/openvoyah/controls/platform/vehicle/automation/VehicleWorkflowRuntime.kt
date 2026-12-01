@@ -13,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -50,6 +51,7 @@ import org.openvoyah.controls.domain.climate.ClimateConditionState
 import org.openvoyah.controls.domain.climate.SeasonalClimateEdgeEngine
 import org.openvoyah.controls.domain.climate.SeasonalClimatePolicy
 import org.openvoyah.controls.domain.rules.ConditionalRuleEngine
+import org.openvoyah.controls.domain.rules.ConditionalRuleLibrary
 import org.openvoyah.controls.domain.rules.RuleAttemptOutcome
 import org.openvoyah.controls.domain.rules.RuleDecision
 import org.openvoyah.controls.domain.rules.RuleHandoff
@@ -233,45 +235,53 @@ internal class VehicleWorkflowRuntime private constructor(context: Context) {
             combine(ambient, charge, clock) { lux, battery, minute -> currentRuleInputs(lux, battery, minute) }
         }
         try {
-            combine(saved, routines.observe(), telemetry, inputs) { rules, library, car, input -> Triple(rules, library, car to input) }
-                .collect { (current, library, sources) ->
+            dispatchReservedRules(
+                isCurrent = { decision -> withContext(Dispatchers.IO) { isCurrent(decision) } },
+                dispatch = ::dispatchRule,
+                complete = { decision, outcome ->
+                    engine.completeAttempt(decision, outcome)
+                    ControlsLog.info("conditional_rule_attempt", "rule", decision.rule.id, "outcome", outcome)
+                },
+            ) { enqueue ->
+                combine(saved, routines.observe(), telemetry, inputs) { rules, library, car, input ->
+                    Triple(rules, library, car to input)
+                }.collect { (current, library, sources) ->
                     val (car, input) = sources
                     val settings = current.getOrNull()
                     val available = library.getOrNull()
-                    if (settings == null || available == null) { engine.invalidate(); return@collect }
-                    for (decision in engine.evaluate(settings, available, car, SystemClock.elapsedRealtimeNanos(), input)) {
-                        var outcome = RuleAttemptOutcome.CANCELLED
-                        try {
-                            if (!withContext(Dispatchers.IO) { isCurrent(decision) }) continue
-                            val target = foreground.value.latest
-                            if (target != null) {
-                                val result = supervisorScope { async {
-                                    if (!foreground.value.retains(target)) throw CancellationException("Routine window lease expired")
-                                    target.dispatch(decision)
-                                }.await() }
-                                outcome = when (result) {
-                                    null -> RuleAttemptOutcome.COMPLETED
-                                    R.string.routine_chain_unconfirmed -> RuleAttemptOutcome.UNCONFIRMED
-                                    else -> RuleAttemptOutcome.FAILED
-                                }
-                            } else {
-                                val token = handoff.reserve(decision, SystemClock.elapsedRealtimeNanos()) ?: continue
-                                try {
-                                    VehicleRoutineLauncher(app).launch(decision.routine.plan.target, token)
-                                    outcome = RuleAttemptOutcome.UNCONFIRMED
-                                } catch (_: RuntimeException) { handoff.discard(token); outcome = RuleAttemptOutcome.FAILED }
-                            }
-                        } catch (cancelled: CancellationException) { currentCoroutineContext().ensureActive() }
-                        catch (_: Exception) { outcome = RuleAttemptOutcome.UNCONFIRMED }
-                        finally {
-                            engine.completeAttempt(decision, outcome)
-                            ControlsLog.info("conditional_rule_attempt", "rule", decision.rule.id, "outcome", outcome)
-                        }
+                    if (settings == null || available == null) {
+                        engine.invalidate()
+                    } else {
+                        engine.evaluate(settings, available, car, SystemClock.elapsedRealtimeNanos(), input).forEach(enqueue)
                     }
                 }
+            }
         } finally {
             ruleClock.value = null
             engine.invalidate()
+        }
+    }
+
+    private suspend fun dispatchRule(decision: RuleDecision): RuleAttemptOutcome {
+        val target = foreground.value.latest
+        if (target != null) {
+            val result = supervisorScope { async {
+                if (!foreground.value.retains(target)) throw CancellationException("Routine window lease expired")
+                target.dispatch(decision)
+            }.await() }
+            return when (result) {
+                null -> RuleAttemptOutcome.COMPLETED
+                R.string.routine_chain_unconfirmed -> RuleAttemptOutcome.UNCONFIRMED
+                else -> RuleAttemptOutcome.FAILED
+            }
+        }
+        val token = handoff.reserve(decision, SystemClock.elapsedRealtimeNanos()) ?: return RuleAttemptOutcome.CANCELLED
+        return try {
+            VehicleRoutineLauncher(app).launch(decision.routine.plan.target, token)
+            RuleAttemptOutcome.UNCONFIRMED
+        } catch (_: RuntimeException) {
+            handoff.discard(token)
+            RuleAttemptOutcome.FAILED
         }
     }
 
@@ -314,5 +324,41 @@ internal class VehicleWorkflowRuntime private constructor(context: Context) {
         @JvmStatic fun serviceDisconnected(context: Context, owner: Any) {
             get(context).background.update { if (it === owner) null else it }
         }
+    }
+}
+
+/** Observing new edges stays independent of a suspended action. Only one reserved action can run at a time. */
+internal suspend fun dispatchReservedRules(
+    isCurrent: suspend (RuleDecision) -> Boolean,
+    dispatch: suspend (RuleDecision) -> RuleAttemptOutcome,
+    complete: (RuleDecision, RuleAttemptOutcome) -> Unit,
+    observe: suspend (enqueue: (RuleDecision) -> Unit) -> Unit,
+): Unit = coroutineScope {
+    val pending = Channel<RuleDecision>(
+        capacity = ConditionalRuleLibrary.MAX_RULES,
+        onUndeliveredElement = { complete(it, RuleAttemptOutcome.CANCELLED) },
+    )
+    val executor = launch {
+        for (decision in pending) {
+            var outcome = RuleAttemptOutcome.CANCELLED
+            try {
+                if (isCurrent(decision)) outcome = dispatch(decision)
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+            } catch (_: Exception) {
+                outcome = RuleAttemptOutcome.UNCONFIRMED
+            } finally {
+                complete(decision, outcome)
+            }
+        }
+    }
+    try {
+        observe { decision ->
+            if (pending.trySend(decision).isFailure) complete(decision, RuleAttemptOutcome.CANCELLED)
+        }
+        pending.close()
+        executor.join()
+    } finally {
+        pending.cancel()
     }
 }

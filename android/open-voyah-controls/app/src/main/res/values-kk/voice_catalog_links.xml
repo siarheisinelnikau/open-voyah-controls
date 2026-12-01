@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_guide_group_navigation">Навигация</string>
+    <string name="voice_guide_group_navigation_summary">Навигаторды ашу немесе қайта іске қосу</string>
+    <string name="voice_link_media">Ойнату және дыбыс деңгейі</string>
+    <string name="voice_link_split">Бөлінген экранда қолданбалар жұбын ашу</string>
+</resources>
