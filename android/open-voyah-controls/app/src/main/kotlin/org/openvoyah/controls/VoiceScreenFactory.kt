@@ -4,9 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.openvoyah.controls.core.VoiceCatalog
-import org.openvoyah.controls.core.voice.VoiceAudioOptions.FeedbackStyle
-import org.openvoyah.controls.core.voice.VoiceAudioOptions.ListeningWindow
+import org.openvoyah.controls.core.voice.VoiceAudioOptions
 import org.openvoyah.controls.core.voice.VoiceCommandUseCase
 import org.openvoyah.controls.core.voice.VoiceCommandUseCase.Destination
 import org.openvoyah.controls.core.voice.VoiceCommandUseCase.Request
@@ -20,28 +18,22 @@ import org.openvoyah.controls.data.voice.CloudVoiceSettings
 import org.openvoyah.controls.data.voice.Interpretation
 import org.openvoyah.controls.data.voice.OpenRouterVoiceInterpreter
 import org.openvoyah.controls.domain.seatmemory.SeatMemorySlot
-import org.openvoyah.controls.domain.routines.NamedRoutine
 import org.openvoyah.controls.domain.voice.VoicePanelApps
 import org.openvoyah.controls.domain.voice.VoiceOutcome
 import org.openvoyah.controls.domain.voice.VoiceResult
-import org.openvoyah.controls.domain.voice.VoiceTranscriptPolicy
 import org.openvoyah.controls.platform.ui.RoutineActionLaunch
 import org.openvoyah.controls.platform.voice.OfflineVoiceInput
+import org.openvoyah.controls.platform.voice.QuickVoicePreparation
 import org.openvoyah.controls.platform.voice.VoiceUiActions
 import org.openvoyah.controls.presentation.voice.VoiceViewModel
 
 internal object VoiceScreenFactory {
     fun create(
-        activity: Activity, catalog: VoiceCatalog, settings: VoiceSettings, language: String,
-        duckMedia: Boolean,
-        readyCue: (suspend () -> Unit)? = null,
-        endCue: (suspend () -> Unit)? = null,
-        feedbackStyle: FeedbackStyle = FeedbackStyle.READBACK,
-        listeningWindow: ListeningWindow = ListeningWindow.FOUR_SECONDS,
-        voiceRoutines: Map<String, NamedRoutine> = emptyMap(),
-        foreground: () -> Boolean = { activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed },
+        activity: Activity, config: QuickVoicePreparation.Configuration, audio: VoiceAudioOptions,
+        readyCue: (suspend () -> Unit)?, endCue: (suspend () -> Unit)?, foreground: () -> Boolean,
     ): VoiceViewModel {
         val application = activity.applicationContext
+        val settings = VoiceSettings(application)
         // Without an app chosen in Voice settings, music, navigation and radio open the app of their panel button.
         val panelActions = { runCatching { SettingsStore(application).load().panelActions.toMap() }.getOrDefault(emptyMap()) }
         val android = VoiceUiActions(activity, { id -> VoicePanelApps.resolve(id, settings.app(id), panelActions) }, split = {
@@ -70,7 +62,7 @@ internal object VoiceScreenFactory {
             }
         } else null
         val routines = RoutinePreferences(application)
-        val custom = voiceRoutines.filterKeys { catalog.match(it) == null }.mapValues { (phrase, routine) ->
+        val custom = config.routines.mapValues { (phrase, routine) ->
             suspend {
                 val receipt = RoutineActionLaunch.Receipt(routine) {
                     runCatching { routines.hasVoiceRoutine(phrase, routine) }.getOrDefault(false)
@@ -80,8 +72,8 @@ internal object VoiceScreenFactory {
                 else VoiceResult(UiText.get(R.string.routine_voice_unavailable), failed = true, outcome = VoiceOutcome.BLOCKED)
             }
         }
-        val input = OfflineVoiceInput(application, duckMedia, enabled, readyCue, endCue, listeningWindow,
-            transcripts = VoiceTranscriptPolicy(language, catalog, custom.keys))
+        val input = OfflineVoiceInput(application, config.duckMedia, enabled, readyCue, endCue, audio.listeningWindow(),
+            transcripts = config.transcripts, prepared = config)
         val execute: suspend (Request, Boolean) -> VoiceResult = { request, compound ->
             if (compound && !foreground()) {
                 VoiceResult(UiText.get(R.string.voice_sequence_stopped), failed = true, outcome = VoiceOutcome.AUDIO_INTERRUPTED)
@@ -102,9 +94,9 @@ internal object VoiceScreenFactory {
             UiText.get(R.string.voice_sequence_single_only), UiText.get(R.string.voice_sequence_last_only),
             UiText.get(R.string.voice_sequence_stopped), UiText.get(R.string.voice_sequence_limit),
             UiText.get(R.string.voice_sequence_timeout))
-        return VoiceViewModel(catalog, language, commands, input, { execute(it, false) }, labels,
-            natural = natural, feedbackStyle = feedbackStyle, sequenceLabels = sequenceLabels, custom = custom,
-            executeSequenceStep = { execute(it, true) })
+        return VoiceViewModel(config.catalog, config.language, commands, input, { execute(it, false) }, labels,
+            natural = natural, feedbackStyle = audio.feedbackStyle(), sequenceLabels = sequenceLabels, custom = custom,
+            executeSequenceStep = { execute(it, true) }, preparedPhrases = config.phrases)
     }
 }
 

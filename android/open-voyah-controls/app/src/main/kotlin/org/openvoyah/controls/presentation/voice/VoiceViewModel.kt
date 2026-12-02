@@ -47,6 +47,7 @@ class VoiceViewModel(
     private val sequenceLabels: SequenceLabels? = null,
     private val custom: Map<String, suspend () -> VoiceResult> = emptyMap(),
     private val executeSequenceStep: suspend (Request) -> VoiceResult = execute,
+    private val preparedPhrases: Set<String>? = null,
 ) : AutoCloseable {
     /** [unknown] is shown when nothing usable was heard, [noMatch] beside a heard phrase that names no command. */
     data class Labels(
@@ -84,7 +85,8 @@ class VoiceViewModel(
         started = true
         scope.launch {
             try {
-                val grammar = catalog.grammar() + custom.keys + (sequenceLabels?.let { sequence.separators } ?: emptySet())
+                val grammar = preparedPhrases ?: (catalog.grammar() + custom.keys +
+                    (sequenceLabels?.let { sequence.separators } ?: emptySet()))
                 val final = input.listen(language, grammar).onEach { event ->
                     if (event is SpeechEvent.Listening) mutableState.value = State(Phase.LISTENING, event.text)
                 }.first { it !is SpeechEvent.Listening }

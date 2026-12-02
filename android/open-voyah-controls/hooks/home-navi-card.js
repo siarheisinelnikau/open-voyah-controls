@@ -145,6 +145,17 @@ export function createHomeCardController(env, report) {
         if (target !== null && entry.overlay === null) apply(entry, target);
     }
 
+    function reconcileCards() {
+        for (let i = entries.length - 1; i >= 0; i--) {
+            const entry = entries[i];
+            try {
+                if (env.alive(entry.card)) reconcile(entry);
+                else { env.forget?.(entry); entries.splice(i, 1); }
+            }
+            catch (error) { report('refresh', error); }
+        }
+    }
+
     return {
         /** Chooses the card's app from the configuration and brings every known card in line. */
         configure(name, fallback = null) {
@@ -158,15 +169,9 @@ export function createHomeCardController(env, report) {
             if (next !== target) model = null;
             target = next;
             background = next === widget ? null : widget;
-            for (let i = entries.length - 1; i >= 0; i--) {
-                const entry = entries[i];
-                try {
-                    if (env.alive(entry.card)) reconcile(entry);
-                    else { env.forget?.(entry); entries.splice(i, 1); }
-                }
-                catch (error) { report('refresh', error); }
-            }
+            reconcileCards();
         },
+        refresh: reconcileCards,
         track(card) {
             if (find(card)) return;
             const entry = {card: env.keep(card), overlay: null, name: null, background: null};
@@ -453,15 +458,9 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             MapManager.getInstance(card.getContext()).onPause();
         }
 
-        function cardSize(card, context) {
-            const resources = context.getResources();
-            const dimension = (name, fallback) => {
-                const id = resources.getIdentifier(name, 'dimen', context.getPackageName());
-                return id === 0 ? fallback * resources.getDisplayMetrics().density.value : resources.getDimension(id);
-            };
-            const width = card.getWidth() || dimension('navi_dimens_576dp', 576);
-            const height = card.getHeight() || dimension('navi_dimens_652dp', 652);
-            return [width, height];
+        function cardSize(card) {
+            const width = card.getWidth(), height = card.getHeight();
+            return width > 0 && height > 0 ? [width, height] : null;
         }
 
         let widgets = null, textCards = 0, scale = 1, appDpi = 160;
@@ -500,6 +499,7 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
         catch (error) { report('widget', error); }
 
         function attachWidget(overlay) {
+            if (overlay.size === null) return;
             overlay.widgetCheckedAt = Date.now();
             const {root, column} = overlay.views;
             const widget = widgets?.create(root.getContext(), overlay.name, ...overlay.size);
@@ -642,14 +642,15 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
                 custom.setVisibility(8);
                 for (const view of [title, text, sub, custom]) column.addView(view, LinearParams.$new(-1, -2));
                 root.addView(column, FrameParams.$new(-1, -1));
-                const size = cardSize(card, context);
+                const size = cardSize(card);
                 Java.cast(card, ViewGroup).addView(root, FrameParams.$new(-1, -1));
                 let appName = name;
                 try { appName = appLabel(context, name); } catch (_) { }
                 root.setContentDescription(chars(appName));
                 const views = {root: retain(root), column: retain(column), icon: retain(icon), title: retain(title),
                     text: retain(text), sub: retain(sub), custom: retain(custom)};
-                const overlay = {name, appName, appTarget, host: null, widget: false, views, size, density};
+                const overlay = {name, appName, appTarget, host: null, widget: false, widgetCheckedAt: -Infinity,
+                    views, size, density};
                 textCards++;
                 try { attachWidget(overlay); } catch (error) { report('widget', error); }
                 return overlay;
@@ -687,7 +688,16 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             updateOverlay(ref, overlay) {
                 const card = dereference(ref);
                 if (card === null || Java.cast(card, ViewGroup).indexOfChild(overlay.views.root) < 0) return false;
-                if (!overlay.host && !overlay.widget && cardRetryDue(overlay.widgetCheckedAt)) {
+                if (overlay.size !== undefined) {
+                    const size = cardSize(card);
+                    if (size !== null && (size[0] !== overlay.size?.[0] || size[1] !== overlay.size?.[1])) {
+                        overlay.size = size;
+                        if (overlay.widget) {
+                            try { layoutWidget(overlay); } catch (error) { report('widget_scale', error); }
+                        }
+                    }
+                }
+                if (!overlay.host?.ready && !overlay.widget && overlay.size && cardRetryDue(overlay.widgetCheckedAt)) {
                     try { attachWidget(overlay); } catch (error) { report('widget', error); }
                 }
                 if (overlay.appTarget && !overlay.host) {
@@ -702,7 +712,10 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
                     return true;
                 }
                 const widget = overlay.views.widget;
-                if (active && overlay.host.ready && widget && widget.getVisibility() !== 4) widget.setVisibility(4);
+                if (active && widget) {
+                    const visibility = overlay.host.ready ? 4 : 0;
+                    if (widget.getVisibility() !== visibility) widget.setVisibility(visibility);
+                }
                 return active;
             },
             releaseApp,
@@ -864,7 +877,13 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
             queued = true;
             try {
                 Java.scheduleOnMainThread(() => {
-                    try { if (!disposed) configure(configured()); }
+                    try {
+                        if (disposed) return;
+                        const key = configured();
+                        if (key !== applied || configuredApp !== null ||
+                            (widgetCheckedAt !== null && cardRetryDue(widgetCheckedAt))) configure(key);
+                        else controller.refresh();
+                    }
                     catch (error) { report('refresh', error); }
                     finally { queued = false; }
                 });
@@ -937,8 +956,7 @@ export function installHomeNavigationCard(Java, {readConfig, readDriverNavigator
         timer = setInterval(() => Java.perform(() => {
             try {
                 const key = configured();
-                if (key !== applied || configuredApp !== null ||
-                    (widgetCheckedAt !== null && cardRetryDue(widgetCheckedAt))) refresh();
+                if (key !== applied || configuredApp !== null || widgetCheckedAt !== null) refresh();
             }
             catch (error) { report('refresh', error); }
         }), 1000);

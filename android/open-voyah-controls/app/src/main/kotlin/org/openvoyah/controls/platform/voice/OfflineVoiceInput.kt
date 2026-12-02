@@ -58,6 +58,7 @@ internal class OfflineVoiceInput(
     /** Null uses the engine selected in Recognition, adjusted for the device and language. */
     private val engine: SpeechEngine? = null,
     private val transcripts: VoiceTranscriptPolicy = VoiceTranscriptPolicy(),
+    private val prepared: QuickVoicePreparation.Configuration? = null,
 ) : VoiceInput {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -106,7 +107,7 @@ internal class OfflineVoiceInput(
         val replay = ShortArray(sampleLimit)
         val focusLost = CompletableDeferred<Unit>()
         stage("buffer_size")
-        val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val size = bufferSize.takeIf { it > 0 } ?: warmRecorder()
         if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
         stage("recorder_init")
         val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
@@ -190,13 +191,13 @@ internal class OfflineVoiceInput(
     ): Pair<SpeechDecoder, Boolean> {
         val captureContext = currentCoroutineContext()
         val engine = engine ?: SpeechModels.engineFor(VoiceSettings(context), language)
-        val recognition = speechGrammar(grammar)
-        val (prepared, fallback) = withVoskFallback(engine, { candidate ->
+        val recognition = prepared?.recognition ?: speechGrammar(grammar)
+        val (ready, fallback) = withVoskFallback(engine, { candidate ->
             speech.prepare(SpeechModels.key(candidate, language), recognition, "request") { captureContext.isActive }
         }, SpeechModels::recordFailure)
         captureContext.ensureActive()
-        val decoder = checkNotNull(prepared.recognizer)
-        decoder.reset(transcripts.earlyPhrases(grammar))
+        val decoder = checkNotNull(ready.recognizer)
+        decoder.reset(prepared?.earlyPhrases ?: transcripts.earlyPhrases(grammar))
         return decoder to fallback
     }
 
@@ -288,12 +289,20 @@ internal class OfflineVoiceInput(
         UiText.get(R.string.ui_146) + failure.message.orEmpty() + UiText.get(R.string.ui_147)
     )
 
-    private companion object {
-        val microphoneLock = Mutex()
-        const val SAMPLE_RATE = SpeechModels.SAMPLE_RATE
-        const val READ_SAMPLES = 1600
+    companion object {
+        private val microphoneLock = Mutex()
+        private const val SAMPLE_RATE = SpeechModels.SAMPLE_RATE
+        private const val READ_SAMPLES = 1600
         // Retain audio arriving during a short, synchronous Zipformer probe.
-        const val RECORD_BUFFER_BYTES = SAMPLE_RATE * Short.SIZE_BYTES
+        private const val RECORD_BUFFER_BYTES = SAMPLE_RATE * Short.SIZE_BYTES
+        @Volatile private var bufferSize = 0
+
+        // Warm the platform audio path while leaving opening and starting the microphone to the foreground request.
+        fun warmRecorder(): Int {
+            val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            if (size > 0) bufferSize = size
+            return size
+        }
     }
 }
 

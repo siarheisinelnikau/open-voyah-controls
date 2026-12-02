@@ -33,6 +33,8 @@ internal class RoutinePreferences(context: Context) {
     private val preferences = app.getSharedPreferences(STORE, Context.MODE_PRIVATE)
     private val history by lazy { app.getSharedPreferences(HISTORY_STORE, Context.MODE_PRIVATE) }
 
+    fun captureRevision(): String? = preferences.getString(SETTINGS, null)
+
     fun observe() = callbackFlow<Unit> {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == SETTINGS) trySend(Unit)

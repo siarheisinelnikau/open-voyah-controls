@@ -12,31 +12,29 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.openvoyah.controls.core.VoiceCatalog
 import org.openvoyah.controls.core.voice.VoiceAudioOptions
 import org.openvoyah.controls.core.voice.VoiceAudioOptions.FeedbackStyle
-import org.openvoyah.controls.core.voice.VoiceAudioOptions.ReadyCueStyle
-import org.openvoyah.controls.data.routines.RoutinePreferences
-import org.openvoyah.controls.data.settings.VoiceSettings
-import org.openvoyah.controls.domain.routines.NamedRoutine
 import org.openvoyah.controls.domain.voice.VoiceResult
 import org.openvoyah.controls.platform.display.useControlsDensity
 import org.openvoyah.controls.platform.voice.OfflineVoiceFeedback
 import org.openvoyah.controls.platform.voice.MicrophonePermission
+import org.openvoyah.controls.platform.voice.QuickVoicePreparation
 import org.openvoyah.controls.platform.voice.forRecognitionLanguage
 import org.openvoyah.controls.platform.voice.playReadyVoiceCue
 import org.openvoyah.controls.platform.voice.playVoiceCue
@@ -50,7 +48,7 @@ import org.openvoyah.controls.presentation.voice.VoiceViewModel.Phase
 /** The OEM button opens this floating Android window on the selected display. */
 class QuickVoiceActivity : ComponentActivity() {
     private var model by mutableStateOf<VoiceViewModel?>(null)
-    private var startup by mutableStateOf(VoiceViewModel.State(Phase.PREPARING, UiText.get(R.string.ui_139)))
+    private var startup by mutableStateOf<VoiceViewModel.State?>(null)
     private var popupOptions by mutableStateOf(VoiceAudioOptions.DEFAULTS)
     private var feedback: OfflineVoiceFeedback? = null
     private var foreground = false
@@ -81,10 +79,13 @@ class QuickVoiceActivity : ComponentActivity() {
         window.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         window.attributes = window.attributes.apply { y = px(36) }
         setContent {
-            ControlsTheme {
-                val viewModel = model
+            val viewModel = model
+            val state = if (viewModel == null) startup else viewModel.state.collectAsStateWithLifecycle().value
+            if (state == null || state.phase == Phase.PREPARING) {
+                // Keep a focusable window so Android can start the microphone before the popup shows Listening.
+                Spacer(Modifier.size(1.dp))
+            } else ControlsTheme {
                 val recover = if (microphoneRecovery) ::openMicrophoneSettings else null
-                val state = if (viewModel == null) startup else viewModel.state.collectAsStateWithLifecycle().value
                 QuickVoicePopup(state, popupOptions.showRecognizedPhrase(), recover, popupOptions.listeningWindow().millis(), ::finish)
             }
         }
@@ -98,36 +99,30 @@ class QuickVoiceActivity : ComponentActivity() {
     }
 
     private suspend fun prepareCapture() {
-        val settings = VoiceSettings(applicationContext)
         try {
-            val audio = withContext(Dispatchers.IO) { settings.audioOptions() }
+            val prepared = QuickVoicePreparation.current(applicationContext)
+            val audio = prepared.audio
             popupOptions = audio
-            val configuration = withContext(Dispatchers.IO) {
-                val language = settings.language()
-                val routines = runCatching { RoutinePreferences(applicationContext).voiceRoutines() }.getOrDefault(emptyMap())
-                Configuration(settings.withContacts(), language, settings.mediaDuck().listening,
-                    settings.option("spokenFeedback"), settings.offlineVoice(language), settings.readyPrompt(language), routines)
-            }
+            val configuration = prepared.configuration.getOrThrow()
             val hasReadyCue = audio.readyCue() && audio.readyCueGain() > 0f
             val speakReplies = configuration.spokenFeedback && audio.speechGain() > 0f
-            val speech = if (speakReplies || (hasReadyCue && audio.readyCueStyle() == ReadyCueStyle.SPOKEN)) {
-                OfflineVoiceFeedback(this, configuration.language)
-            } else null
-            feedback = speech
             val readyCue: (suspend () -> Unit)? = if (hasReadyCue) {
-                { playReadyVoiceCue(applicationContext, audio, speech, configuration.offlineVoiceName, configuration.readyPrompt, ::ownsForeground) }
+                {
+                    playReadyVoiceCue(applicationContext, audio, QuickVoicePreparation.readySound(applicationContext, configuration),
+                        configuration.readyPrompt.isNotEmpty(), ::ownsForeground)
+                }
             } else null
             val endCue = voiceCue(R.raw.voice_end, audio.endCueGain())
-            val viewModel = VoiceScreenFactory.create(this, configuration.catalog, settings,
-                configuration.language, configuration.duckMedia, readyCue, endCue, audio.feedbackStyle(), audio.listeningWindow(),
-                configuration.routines, ::ownsForeground)
-            if (speakReplies && speech != null) {
-                val recognitionContext = applicationContext.forRecognitionLanguage(configuration.language)
+            val viewModel = VoiceScreenFactory.create(this, configuration, audio, readyCue, endCue, ::ownsForeground)
+            if (speakReplies) {
+                val recognitionContext by lazy { applicationContext.forRecognitionLanguage(configuration.language) }
                 lifecycleScope.launch {
                     repeatOnLifecycle(Lifecycle.State.RESUMED) {
                         viewModel.feedback.collect { line ->
                             if (ownsForeground()) {
-                                speech.speak(line.speechText(recognitionContext), audio, configuration.offlineVoiceName)
+                                val speech = feedback ?: OfflineVoiceFeedback(applicationContext, configuration.language)
+                                    .also { feedback = it }
+                                speech.speak(line.speechText(recognitionContext), audio, configuration.offlineVoice)
                             }
                         }
                     }
@@ -235,16 +230,6 @@ class QuickVoiceActivity : ComponentActivity() {
     }
 
     private fun px(dp: Int) = (dp * resources.displayMetrics.density).toInt()
-
-    private data class Configuration(
-        val catalog: VoiceCatalog,
-        val language: String,
-        val duckMedia: Boolean,
-        val spokenFeedback: Boolean,
-        val offlineVoiceName: String,
-        val readyPrompt: String,
-        val routines: Map<String, NamedRoutine>,
-    )
 
     companion object {
         private const val SPEECH_GRACE_MS = 3_000L

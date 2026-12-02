@@ -14,7 +14,7 @@ internal class VoiceContacts(context: Context) {
     private val settings = VoiceSettings(context.applicationContext)
 
     fun observe(): Flow<List<VoiceSettings.LocalContact>> = callbackFlow {
-        val stop = settings.observeContactStorage { trySend(Unit) }
+        val stop = settings.observeChanges { trySend(Unit) }
         trySend(Unit)
         awaitClose { stop.run() }
     }.conflate().map { settings.localContacts() }.distinctUntilChanged().flowOn(Dispatchers.IO)

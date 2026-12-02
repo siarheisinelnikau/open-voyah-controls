@@ -18,27 +18,34 @@ import org.openvoyah.controls.core.voice.VoiceAudioOptions.ReadyCueStyle
 import org.openvoyah.controls.diagnostics.ControlsLog
 
 internal suspend fun playReadyVoiceCue(
-    context: Context, options: VoiceAudioOptions, speech: OfflineVoiceFeedback?, voiceName: String, readyPrompt: String = "",
+    context: Context, options: VoiceAudioOptions, prepared: File?, customPrompt: Boolean,
     hasForeground: () -> Boolean,
 ): ReadyCueStyle? {
     if (!options.readyCue() || options.readyCueGain() <= 0f) return null
-    if (options.readyCueStyle() == ReadyCueStyle.SPOKEN && speech != null) {
-        val played = withContext(Dispatchers.IO) {
-            val file = try { File.createTempFile("ready-", ".wav", context.cacheDir) }
-            catch (_: IOException) { return@withContext false }
-            try {
-                val prepared = withTimeoutOrNull(1_200L) { speech.synthesizeReadyPrompt(file, voiceName, readyPrompt) } == true
-                val playbackLimit = if (readyPrompt.isEmpty()) 1_500L else 5_000L
-                prepared && playCue(options.readyCueGain(), AudioAttributes.CONTENT_TYPE_SPEECH, playbackLimit, hasForeground) {
-                    it.setDataSource(file.absolutePath)
-                }
-            } finally {
-                file.delete()
-            }
+    if (options.readyCueStyle() == ReadyCueStyle.SPOKEN && prepared != null) {
+        val playbackLimit = if (customPrompt) 5_000L else 1_500L
+        val played = playCue(options.readyCueGain(), AudioAttributes.CONTENT_TYPE_SPEECH, playbackLimit, hasForeground) {
+            it.setDataSource(prepared.absolutePath)
         }
         if (played) return ReadyCueStyle.SPOKEN
     }
     return if (playVoiceCue(context, R.raw.voice_ready, options.readyCueGain(), hasForeground)) ReadyCueStyle.TONE else null
+}
+
+/** Render the optional phrase without playing it. The caller owns the returned file. */
+internal suspend fun prepareReadyVoiceCue(
+    context: Context, speech: OfflineVoiceFeedback, voiceName: String, readyPrompt: String,
+): File? = withContext(Dispatchers.IO) {
+    val file = try { File.createTempFile("ready-", ".wav", context.cacheDir) }
+    catch (_: IOException) { return@withContext null }
+    // Engine binding can take longer at boot. No foreground request waits for synthesis.
+    val prepared = try {
+        withTimeoutOrNull(8_000L) { speech.synthesizeReadyPrompt(file, voiceName, readyPrompt) } == true
+    } catch (failure: Exception) {
+        file.delete()
+        throw failure
+    }
+    if (prepared && file.length() > 0) file else { file.delete(); null }
 }
 
 /** The caller waits for the local cue and releases playback before moving to its next audio stage. */

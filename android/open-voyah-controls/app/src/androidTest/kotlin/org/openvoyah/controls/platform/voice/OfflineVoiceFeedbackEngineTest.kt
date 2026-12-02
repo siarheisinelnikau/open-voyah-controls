@@ -74,13 +74,17 @@ class OfflineVoiceFeedbackEngineTest : InstrumentationTestCase() {
             // The ready cue uses its own gain, even when spoken replies are muted.
             val ready = audioOptions(125, 0, SpokenReplyChannel.MEDIA)
             suspend fun checkReady(voice: OfflineVoiceFeedback, preference: String, expected: String, custom: String = "") {
-                assertEquals(ReadyCueStyle.SPOKEN, withTimeout(4_000L) {
-                    playReadyVoiceCue(app, ready, voice, preference, custom) { true }
-                })
+                val file = checkNotNull(withTimeout(4_000L) { prepareReadyVoiceCue(app, voice, preference, custom) })
                 val heard = checkNotNull(replies.poll(3, TimeUnit.SECONDS))
                 assertEquals(expected, heard.getStringExtra("sample"))
                 assertEquals(preference, heard.getStringExtra("voice"))
                 assertEquals(100, heard.getIntExtra("rate", -1))
+                try {
+                    repeat(2) {
+                        assertEquals(ReadyCueStyle.SPOKEN, playReadyVoiceCue(app, ready, file, custom.isNotEmpty()) { true })
+                    }
+                    assertTrue("Playback must reuse the prepared phrase", replies.isEmpty())
+                } finally { file.delete() }
             }
             checkReady(session, SilentTtsFixture.PREFERRED, SilentTtsFixture.READY_EN)
             checkReady(session, SilentTtsFixture.PREFERRED, SilentTtsFixture.READY_CUSTOM, SilentTtsFixture.READY_CUSTOM)
@@ -93,14 +97,15 @@ class OfflineVoiceFeedbackEngineTest : InstrumentationTestCase() {
             } finally { withContext(NonCancellable + Dispatchers.Main) { russian.close() } }
             val unavailable = withContext(Dispatchers.Main) { OfflineVoiceFeedback(app, "en") { _, _ -> error("No test engine") } }
             try {
-                assertEquals(ReadyCueStyle.TONE, playReadyVoiceCue(app, ready, unavailable, "") { true })
-                assertNull(playReadyVoiceCue(app, ready, unavailable, "") { false })
-                assertNull(playReadyVoiceCue(app, VoiceAudioOptions(100, 100, true, 0), unavailable, "") { true })
-                assertNull(playReadyVoiceCue(app, VoiceAudioOptions.DEFAULTS, unavailable, "") { true })
+                assertNull(prepareReadyVoiceCue(app, unavailable, "", ""))
+                assertEquals(ReadyCueStyle.TONE, playReadyVoiceCue(app, ready, null, false) { true })
+                assertNull(playReadyVoiceCue(app, ready, null, false) { false })
+                assertNull(playReadyVoiceCue(app, VoiceAudioOptions(100, 100, true, 0), null, false) { true })
+                assertNull(playReadyVoiceCue(app, VoiceAudioOptions.DEFAULTS, null, false) { true })
             } finally { withContext(NonCancellable + Dispatchers.Main) { unavailable.close() } }
             val tone = VoiceAudioOptions(100, 100, true, 30)
-            assertEquals(ReadyCueStyle.TONE, playReadyVoiceCue(app, tone, session, "", SilentTtsFixture.READY_CUSTOM) { true })
-            assertNull(playReadyVoiceCue(app, VoiceAudioOptions.DEFAULTS, session, "", SilentTtsFixture.READY_CUSTOM) { true })
+            assertEquals(ReadyCueStyle.TONE, playReadyVoiceCue(app, tone, null, true) { true })
+            assertNull(playReadyVoiceCue(app, VoiceAudioOptions.DEFAULTS, null, true) { true })
             assertTrue(replies.isEmpty())
         } finally {
             withContext(NonCancellable + Dispatchers.Main) { session.close() }

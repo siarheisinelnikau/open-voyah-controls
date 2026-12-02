@@ -319,7 +319,9 @@ public final class VoiceSettings {
         return contacts;
     }
 
-    Runnable observeContactStorage(Runnable changed) {
+    public Map<String, ?> captureRevision() { return prefs.getAll(); }
+
+    public Runnable observeChanges(Runnable changed) {
         // Older Android versions may only notify keys written after a clear during an import.
         SharedPreferences.OnSharedPreferenceChangeListener listener = (store, key) -> changed.run();
         prefs.registerOnSharedPreferenceChangeListener(listener);

@@ -44,7 +44,6 @@ class PreparedSpeechTest {
                 events += "open ${model.language}:$grammar"
                 FakeRecognizer(model, grammar, events)
             },
-            reset = { events += "reset ${it.model.language}:${it.grammar}" },
             clock = { 0L },
             report = { reports += it },
         )
@@ -61,7 +60,7 @@ class PreparedSpeechTest {
         val request = h.request("ru", "commands")
         assertSame(warm.model, request.model)
         assertSame(warm.recognizer, request.recognizer)
-        assertEquals(listOf("load ru", "open ru:commands", "reset ru:commands"), h.events)
+        assertEquals(listOf("load ru", "open ru:commands"), h.events)
         assertEquals(listOf("startup:ready", "request:reused"), h.outcomes())
     }
 

@@ -282,6 +282,7 @@ test('collected cards are forgotten on the next configuration', () => {
 function adapterHarness(options = {}) {
     const timers = [];
     let now = 0;
+    let suspended = 0;
     const hooks = {};
     const events = [];
     const config = {value: options.config ?? {schema: 1, homeCard: {package: NAVI}}};
@@ -339,8 +340,11 @@ function adapterHarness(options = {}) {
     // A context without the activity's view factories, for the widget's RemoteViews.
     const plainContext = {plain: true};
     const card = view('card', {isCard: true, isAttachedToWindow: () => true, isShown: () => true,
+        width: options.width ?? 576, height: options.height ?? 652, position: [144, 52],
+        isLayoutRequested: () => false,
+        getLocationInWindow(out) { [out[0], out[1]] = this.position; },
         getDisplay: () => ({getDisplayId: () => 0}), getWindowVisibility: () => 0, hasWindowFocus: () => true,
-        getWidth: () => 576, getHeight: () => 652,
+        getWidth() { return this.width; }, getHeight() { return this.height; },
         onResume() { events.push(['card_resume']); }});
     const widget = {providers: options.widgets ?? [], bound: new Map(options.bound ?? []), next: 7, created: 0, refuse: options.refuseBind === true,
         listening: false, deleted: [], hostDeleted: 0, sizes: [], contexts: [], broadcasts: [], maps: []};
@@ -424,7 +428,7 @@ function adapterHarness(options = {}) {
             }})}
         })}
     };
-    const activities = {windows: [], starts: 0, taskDisplays: []};
+    const activities = {windows: [], starts: 0, startErrors: options.startErrors ?? 0, taskDisplays: []};
     if (options.android11) {
         const component = {getPackageName: () => NAVI};
         const manager = {
@@ -438,18 +442,36 @@ function adapterHarness(options = {}) {
         classes['android.content.Intent'].makeMainActivity = () => ({getComponent: () => component});
         Object.assign(classes, {
             'android.os.Build$VERSION': {SDK_INT: {value: 30}},
-            'android.os.SystemClock': {elapsedRealtime: () => now}, 'android.os.Process': {myUid: () => 1000},
+            'android.os.SystemClock': {elapsedRealtime: () => now, uptimeMillis: () => now - suspended},
+            'android.os.Process': {myUid: () => 1000},
             'android.app.ActivityManager': {class: {}},
             'android.app.ActivityManager$RunningTaskInfo': {class: {getField: () => ({getInt: task => task.display})}},
             'android.content.ComponentName': {unflattenFromString: () => component},
             'android.view.SurfaceView': {class: {isInstance: child => child.kind === 'surface'}},
             'android.app.ActivityView': {class: {isInstance: child => child.kind === 'activity'}, $new() {
-                const window = view('activity', {display: null, releases: 0, setCornerRadius() {},
+                const window = view('activity', {display: null, displayState: 2, releases: 0, locations: [], sizes: [], setCornerRadius() {},
                     setAlpha(value) { this.alpha = value; },
-                    getVirtualDisplay() { return this.display === null ? null : {getDisplay: () => ({getDisplayId: () => this.display}), resize() {}}; },
-                    startActivity: {overload: () => ({call() { activities.starts++; }})},
+                    onLocationChanged() { this.locations.push([...surface.position]); },
+                    getVirtualDisplay() {
+                        return this.display === null ? null : {
+                            getDisplay: () => ({getDisplayId: () => this.display, isValid: () => true, getState: () => this.displayState}),
+                            resize: (...size) => this.sizes.push(size)
+                        };
+                    },
+                    startActivity: {overload: () => ({call() {
+                        activities.starts++;
+                        if (activities.startErrors > 0) {
+                            activities.startErrors--;
+                            throw Error('java.lang.IllegalStateException: display not ready');
+                        }
+                    }})},
                     release() { this.releases++; activities.taskDisplays = activities.taskDisplays.filter(id => id !== this.display); }});
-                window.addView(view('surface', {setZOrderOnTop() {}}));
+                const surface = view('surface', {position: [...card.position], generation: 1, valid: true,
+                    setZOrderOnTop() {}, isLayoutRequested: () => false,
+                    getWidth: () => card.width, getHeight: () => card.height,
+                    getLocationInWindow(out) { [out[0], out[1]] = this.position; },
+                    getHolder() { return {getSurface: () => ({isValid: () => this.valid, getGenerationId: () => this.generation})}; }});
+                window.addView(surface);
                 activities.windows.push(window);
                 return window;
             }}
@@ -490,7 +512,7 @@ function adapterHarness(options = {}) {
     });
     mapLayout.playSoundEffect = () => events.push(['sound']);
     return {api, logs, result, card, overlay, hooks, events, launched, config, timers, touch, notifications, mapLayout, widget, activities,
-        advance(ms) { now += ms; }};
+        advance(ms) { now += ms; }, sleep(ms) { now += ms; suspended += ms; }};
 }
 
 test('the adapter covers the live card, announces readiness and pauses Baidu', () => {
@@ -621,6 +643,7 @@ test('a delayed Home surface and a late poll can still reveal the first Navigato
     assert.equal(h.activities.starts, 0);
     app.display = 9;
     h.advance(2000); h.refresh();
+    h.refresh(); h.refresh();
     assert.equal(h.activities.starts, 1);
     h.advance(7000); h.refresh();
     assert.equal(widget.visibility, 0);
@@ -638,7 +661,7 @@ test('Home retries an expired launch on the same widget and leaves Navigator on 
     const h = embeddedNavigator();
     const [, widget, first] = h.overlay().children;
     first.display = 9;
-    h.refresh();
+    h.refresh(); h.refresh(); h.refresh();
     h.advance(15_000); h.refresh();
     assert.equal(first.releases, 1);
     assert.equal(widget.visibility, 0);
@@ -649,7 +672,7 @@ test('Home retries an expired launch on the same widget and leaves Navigator on 
     h.refresh();
     const second = h.activities.windows[1];
     second.display = 10;
-    h.refresh();
+    h.refresh(); h.refresh(); h.refresh();
     h.activities.taskDisplays = [second.display];
     h.refresh();
     assert.equal(widget.visibility, 4);
@@ -663,7 +686,7 @@ test('Home releases a previous session’s nested window and recreates its own l
     assert.equal(oldApp.releases, 1);
     const oldRoot = h.overlay();
     app.display = 9;
-    h.refresh();
+    h.refresh(); h.refresh(); h.refresh();
     h.activities.taskDisplays = [app.display];
     h.refresh();
     assert.equal(app.alpha, 1);
@@ -675,11 +698,119 @@ test('Home releases a previous session’s nested window and recreates its own l
     assert.notEqual(newRoot, oldRoot);
     const [, widget, replacement] = newRoot.children;
     replacement.display = 10;
-    h.refresh();
+    h.refresh(); h.refresh(); h.refresh();
     h.activities.taskDisplays = [replacement.display];
     h.refresh();
     assert.equal(replacement.alpha, 1);
     assert.equal(widget.visibility, 4);
+});
+
+test('Home waits for the map surface to enter the card and restores the widget during relayout', () => {
+    const h = embeddedNavigator();
+    const [, widget, app] = h.overlay().children;
+    const surface = app.getChildAt(0);
+    app.display = 9;
+    surface.position = [0, 0];
+    h.refresh(); h.refresh(); h.refresh();
+    assert.equal(h.activities.starts, 0);
+    assert.equal(widget.visibility, 0);
+
+    surface.position = [...h.card.position];
+    h.refresh();
+    assert.equal(h.activities.starts, 0);
+    h.refresh(); h.refresh();
+    assert.equal(h.activities.starts, 1);
+    assert.deepEqual(app.locations, [[144, 52]]);
+    h.activities.taskDisplays = [app.display];
+    h.refresh();
+    assert.equal(widget.visibility, 4);
+
+    h.card.position = [200, 64];
+    h.card.height = 520;
+    surface.valid = false;
+    h.refresh();
+    assert.equal(app.alpha, 0);
+    assert.equal(widget.visibility, 0);
+    surface.position = [...h.card.position];
+    surface.valid = true;
+    surface.generation++;
+    h.refresh(); h.refresh(); h.refresh();
+    assert.equal(widget.visibility, 4);
+    assert.deepEqual(app.sizes, [[576, 652, 160], [576, 520, 160]]);
+    assert.deepEqual(app.locations, [[144, 52], [200, 64]]);
+    assert.equal(h.activities.starts, 1);
+});
+
+test('Home waits for the display to turn on and retries a refused launch only if no task appears', () => {
+    for (const taskAppeared of [false, true]) {
+        const h = embeddedNavigator({startErrors: 1});
+        const [, widget, app] = h.overlay().children;
+        app.display = 9;
+        app.displayState = 1;
+        h.refresh(); h.refresh(); h.refresh();
+        assert.equal(h.activities.starts, 0);
+
+        app.displayState = 2;
+        h.refresh(); h.refresh(); h.refresh();
+        assert.equal(h.activities.starts, 1);
+        assert.equal(widget.visibility, 0);
+        h.advance(1_999);
+        h.refresh();
+        assert.equal(h.activities.starts, 1);
+
+        if (taskAppeared) h.activities.taskDisplays = [app.display];
+        h.advance(1);
+        h.refresh();
+        assert.equal(h.activities.starts, taskAppeared ? 1 : 2);
+        h.activities.taskDisplays = [app.display];
+        h.refresh();
+        assert.equal(widget.visibility, 4);
+    }
+});
+
+test('Home reapplies the Navigator surface position after wake even when its dimensions stayed the same', () => {
+    const h = embeddedNavigator();
+    const [, widget, app] = h.overlay().children;
+    app.display = 9;
+    h.refresh(); h.refresh(); h.refresh();
+    h.activities.taskDisplays = [app.display];
+    h.refresh();
+    assert.equal(app.alpha, 1);
+
+    app.displayState = 1;
+    h.refresh();
+    assert.equal(app.alpha, 0);
+    assert.equal(widget.visibility, 0);
+    app.displayState = 2;
+    h.refresh(); h.refresh(); h.refresh();
+    assert.deepEqual(app.locations, [[144, 52], [144, 52]]);
+    assert.equal(h.activities.starts, 1);
+    assert.equal(app.alpha, 1);
+    assert.equal(widget.visibility, 4);
+
+    // The launcher can miss the OFF state completely while its process is asleep.
+    h.sleep(5000);
+    h.refresh();
+    assert.equal(app.alpha, 0);
+    assert.equal(widget.visibility, 0);
+    h.refresh(); h.refresh();
+    assert.deepEqual(app.locations, [[144, 52], [144, 52], [144, 52]]);
+    assert.equal(h.activities.starts, 1);
+    assert.equal(app.alpha, 1);
+});
+
+test('the traffic widget uses the first real card dimensions and follows a later resize', () => {
+    const h = adapterHarness({widgets: TRAFFIC, width: 0, height: 0});
+    const refresh = h.timers.find(timer => timer.ms === 1000).fn;
+    assert.equal(h.widget.created, 0);
+    h.card.width = 500;
+    h.card.height = 600;
+    refresh();
+    assert.deepEqual(h.widget.sizes, [[500, 600, 500, 600]], h.logs.join('\n'));
+    h.card.height = 500;
+    refresh();
+    assert.deepEqual(h.widget.sizes.at(-1), [500, 500, 500, 500]);
+    assert.equal(h.widget.created, 1);
 });
 
 test('a missing navigator and a temporarily refused widget recover on the existing settings', () => {
