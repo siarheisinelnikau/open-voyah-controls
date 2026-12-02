@@ -2,6 +2,7 @@ import { createReporter } from './report.js';
 import { MEDIA_SLOTS, borrowSlot, focusOwner, mediaActivationRetry, mediaSources, returnSlot } from './media-slots.js';
 
 const MEDIA_POLL_MS = 2000;
+const MEDIA_RECONNECT_MS = 5000;
 // Whether an app is installed is read again at most this often (a PackageManager call on the launcher's UI thread).
 const MEDIA_INSTALL_CHECK_MS = 15000;
 /**
@@ -69,8 +70,9 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
     // MediaEnum values of the hidden factory sources.
     let hidden = [];
     let activeKey = '';
+    let publishedFocus = null;
     // A restore that failed somewhere is tried again on the next poll.
-    let dirty = false;
+    let dirty = true;
     const installed = new Map();
     try {
         const MediaEnum = Java.use('com.qinggan.media.helper.MediaEnum');
@@ -90,6 +92,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
         const LinkedList = Java.use('java.util.LinkedList');
         const Reference = Java.use('java.lang.ref.WeakReference');
         const ActivityThread = Java.use('android.app.ActivityThread');
+        const SystemClock = Java.use('android.os.SystemClock');
         const Component = Java.use('android.content.ComponentName');
         const TextView = Java.use('android.widget.TextView');
         const JString = Java.use('java.lang.String');
@@ -109,6 +112,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
         const setText = TextView.setText.overload('java.lang.CharSequence');
 
         const app = () => ActivityThread.currentApplication();
+        const elapsed = () => Number(SystemClock.elapsedRealtime());
         const text = value => (value === null || value === undefined ? '' : String(value));
         const config = () => {
             const result = Java.cast(MediaConfig.getInstance().getMediaConfigInter(), BaseConfig);
@@ -146,13 +150,13 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
         function live() {
             const result = [];
             for (let i = cards.length - 1; i >= 0; i--) {
-                // One read: the card may be collected between two.
-                const card = cards[i].get();
+                const state = cards[i];
+                const card = state.ref.get();
                 if (card !== null) {
-                    result.unshift(Java.cast(card, Card));
+                    result.unshift({card: Java.cast(card, Card), state});
                     continue;
                 }
-                cards[i].$dispose();
+                state.ref.$dispose();
                 cards.splice(i, 1);
             }
             return result;
@@ -192,7 +196,8 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             const list = ArrayList.$new();
             for (let i = 0; i < shown.size(); i++) {
                 const entry = shown.get(i);
-                if (!isAny(hidden, Java.cast(entry, Bean).getMediaEnum())) listAdd.call(list, entry);
+                const value = Java.cast(entry, Bean).getMediaEnum();
+                if (!isAny(hidden, value) && sourceOf(value) === null) listAdd.call(list, entry);
             }
             for (const item of active) listAdd.call(list, item.entry);
             tabs.fillData(list);
@@ -202,17 +207,95 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             leave(helper, hidden);
         }
 
-        /** Remembers a card; true when it was new. */
         function remember(card) {
-            if (cards.some(ref => card.equals(ref.get()))) return false;
-            cards.push(Java.retain(Reference.$new(card)));
-            return true;
+            const known = cards.find(state => card.equals(state.ref.get()));
+            if (known) return known;
+            const state = {ref: Java.retain(Reference.$new(card)), pending: true};
+            cards.push(state);
+            return state;
         }
 
-        function track(card) {
-            if (!remember(card) || (active.length === 0 && hidden.length === 0)) return;
-            // The tab list again from the card's own code; the hook adds the apps and drops the hidden sources.
-            card.initMedia();
+        function syncCard(card, state) {
+            if (!state.pending) {
+                const helper = card.mediaInfoHelper.value;
+                const shown = card.binding.value.mediaTab.value.mediaTabAdapter.value.data.value;
+                const values = [];
+                for (let i = 0; i < shown.size(); i++) values.push(Java.cast(shown.get(i), Bean).getMediaEnum());
+                state.pending = values.some(value => isAny(hidden, value)) ||
+                    active.some(item => !helper.supportSet.value.contains(item.value) ||
+                        values.filter(value => item.value.equals(value)).length !== 1);
+            }
+            if (state.pending) card.initMedia();
+            else leave(card.mediaInfoHelper.value, hidden);
+        }
+
+        function syncCards(cardsNow) {
+            for (const {card, state} of cardsNow) {
+                try { syncCard(card, state); }
+                catch (error) { state.pending = true; report('present', error); }
+            }
+        }
+
+        function refreshFocus(manager, cardsNow) {
+            if (active.length === 0) return;
+            const policy = Policy.getInstance(app());
+            const latest = policy.getLatestMediaInfo();
+            const item = active.find(entry => entry.connected && focus(entry.value, latest) === true);
+            if (!item || cardsNow.length === 0) {
+                publishedFocus = null;
+                return;
+            }
+            const selected = item.value.equals(manager.curMediaEnum.value);
+            // Once presented, only take back a lost selection if the source is still playing.
+            if (publishedFocus === item && (selected || text(manager.playMap.value.get(item.value)) !== 'true')) return;
+            if (!selected) {
+                policy.notifyFocusChanged();
+                if (!item.value.equals(manager.curMediaEnum.value)) {
+                    // The OEM policy suppresses duplicate source IDs even when the manager lost its current source.
+                    if (focus(item.value, policy.getLatestMediaInfo()) !== true) return;
+                    manager.audioFocusListener.value.onLatestMediaFocusChanged(item.value.mediaId.value);
+                }
+                if (!item.value.equals(manager.curMediaEnum.value)) return;
+            }
+            // A card can miss the OEM selection while its helper is rebuilding.
+            for (const {card, state} of cardsNow) {
+                try {
+                    const helper = card.mediaInfoHelper.value;
+                    if (helper.supportSet.value.contains(item.value) && !item.value.equals(helper.getCurMediaEnum())) {
+                        helper.updateMediaEnum(item.value);
+                    }
+                } catch (error) { state.pending = true; report('refresh_focus', error); }
+            }
+            publishedFocus = item;
+        }
+
+        function syncControls(now, cardsNow) {
+            if (active.length === 0) return;
+            const settings = config();
+            const manager = Manager.getInstance();
+            for (const item of active) {
+                try {
+                    const supported = settings.mediaEnums.value.add(item.value);
+                    const controllable = settings.controlEnums.value.add(item.value);
+                    const control = manager.controlMap.value.get(item.value);
+                    const missing = control === null;
+                    if ((supported || controllable || missing) && publishedFocus === item) publishedFocus = null;
+                    if (missing) manager.addMediaControl(item.control);
+                    const browser = Java.cast(control ?? item.control, Control).getMediaBrowserHelper();
+                    const connected = browser.isConnected();
+                    if (connected !== item.connected && publishedFocus === item) publishedFocus = null;
+                    item.connected = connected;
+                    if (!connected && now >= item.retryAt) {
+                        item.retryAt = now + MEDIA_RECONNECT_MS;
+                        browser.reConnect();
+                    }
+                } catch (error) {
+                    item.connected = false;
+                    if (publishedFocus === item) publishedFocus = null;
+                    report('reconnect', error);
+                }
+            }
+            try { refreshFocus(manager, cardsNow); } catch (error) { report('refresh_focus', error); }
         }
 
         /** Tab entries the card does not use on this car, from a card helper's sources (before any is added). */
@@ -233,7 +316,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             return value;
         }
 
-        function activate(setting) {
+        function activate(setting, now) {
             const cardsNow = live();
             if (cardsNow.length === 0) return false;
             hidden = setting.hide.map(name => MediaEnum[name].value);
@@ -241,9 +324,10 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                 const settings = config();
                 const manager = Manager.getInstance();
                 const context = app().getApplicationContext();
-                for (const {source, slot, tab} of assignSlots(setting.sources, freeTabs(cardsNow[0]))) {
+                for (const {source, slot, tab} of assignSlots(setting.sources, freeTabs(cardsNow[0].card))) {
                     const value = MediaEnum[slot.name].value;
-                    const item = {source, slot, tab, value, entry: TabEnum[tab].value, label: '', locale: null, icon: null};
+                    const item = {source, slot, tab, value, entry: TabEnum[tab].value, label: '', locale: null, icon: null,
+                        control: null, connected: false, retryAt: now + MEDIA_RECONNECT_MS};
                     borrowSlot(value, slot, source);
                     item.entry.mediaEnum.value = value;
                     settings.mediaEnums.value.add(value);
@@ -251,21 +335,15 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                     active.push(item);
                     // As MediaManager.initMediaControl does for the factory sources; it connects at once.
                     const control = Control.$new(context, value);
-                    controls.push(Java.retain(control));
+                    item.control = Java.retain(control);
+                    controls.push(item.control);
                     control.addQinMediaListener(manager);
                     manager.addMediaControl(control);
                 }
             }
-            for (const card of cardsNow) {
-                try { card.initMedia(); } catch (error) { report('present', error); }
-            }
-            // The player can acquire focus before the launcher connects the borrowed slots.
-            // Let the factory policy republish that focus once the card knows about the source.
-            try {
-                const policy = Policy.getInstance(app());
-                const latest = policy.getLatestMediaInfo();
-                if (latest !== null && active.some(item => focus(item.value, latest) === true)) policy.notifyFocusChanged();
-            } catch (error) { report('refresh_focus', error); }
+            for (const {state} of cardsNow) state.pending = true;
+            syncCards(cardsNow);
+            syncControls(now, cardsNow);
             return true;
         }
 
@@ -292,6 +370,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             active = [];
             hidden = [];
             activeKey = '';
+            publishedFocus = null;
             step('slots', () => {
                 for (const slot of MEDIA_SLOTS) returnSlot(MediaEnum[slot.name].value, slot);
                 for (const [name, factory] of MEDIA_TABS) TabEnum[name].value.mediaEnum.value = MediaEnum[factory].value;
@@ -304,16 +383,20 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             });
             for (const value of borrowed) {
                 step('control', () => {
-                    const control = manager.controlMap.value.remove(value);
+                    const control = manager.controlMap.value.get(value);
                     if (control !== null && !controls.some(known => known.equals(control))) {
                         Java.cast(control, Control).getMediaBrowserHelper().onStop();
                     }
+                    manager.controlMap.value.remove(value);
                 });
             }
-            while (controls.length > 0) {
-                const control = controls.pop();
-                step('control', () => control.getMediaBrowserHelper().onStop());
-                try { control.$dispose(); } catch (_) { }
+            for (let i = controls.length - 1; i >= 0; i--) {
+                const control = controls[i];
+                step('control', () => {
+                    control.getMediaBrowserHelper().onStop();
+                    controls.splice(i, 1);
+                    control.$dispose();
+                });
             }
             for (const value of borrowed) {
                 step('control', () => {
@@ -329,7 +412,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                 });
             }
             step('memory', () => forgetSlots(borrowed));
-            for (const card of live()) {
+            for (const {card} of live()) {
                 step('restore', () => {
                     const helper = card.mediaInfoHelper.value;
                     const support = helper.supportSet.value;
@@ -352,11 +435,18 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
 
         // A card builds its tabs once, when it is created (a theme or density change creates new cards).
         initMedia.implementation = function () {
+            let state;
+            try {
+                state = remember(this);
+                state.pending = true;
+            } catch (error) { report('track', error); }
             const result = initMedia.call(this);
             try {
-                remember(this);
-                if (active.length > 0 || hidden.length > 0) present(this);
-            } catch (error) { report('track', error); }
+                if (state) {
+                    if (active.length > 0 || hidden.length > 0) present(this);
+                    state.pending = false;
+                }
+            } catch (error) { report('present', error); }
             return result;
         };
         hooks.push(initMedia);
@@ -422,6 +512,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                     const control = Manager.getInstance().controlMap.value.get(item.value);
                     const helper = control === null ? null : Java.cast(control, Control).getMediaBrowserHelper();
                     if (helper === null || !helper.isConnected()) {
+                        item.retryAt = elapsed() + MEDIA_RECONNECT_MS;
                         helper?.reConnect();
                         this.binding.value.flRcy.value.setVisibility(8);
                         this.upArrow();
@@ -467,11 +558,18 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             const effective = wanted !== null && (wanted.sources.length > 0 || wanted.hide.length > 0) ? wanted : null;
             const key = effective === null ? '' : JSON.stringify(effective);
             const waiting = activationRetry.pending(key, now);
-            if (key === activeKey && !dirty) return;
+            if (key === activeKey && !dirty) {
+                if (effective !== null) {
+                    const cardsNow = live();
+                    syncCards(cardsNow);
+                    syncControls(now, cardsNow);
+                }
+                return;
+            }
             if (active.length > 0 || hidden.length > 0 || activeKey !== '' || dirty) deactivate();
             if (effective === null || dirty || waiting) return;
             try {
-                if (activate(effective)) activeKey = key;
+                if (activate(effective, now)) activeKey = key;
             } catch (error) {
                 report('activate', error);
                 activationRetry.defer(key, now);
@@ -482,7 +580,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
         timer = setInterval(() => Java.perform(() => {
             if (disposed) return;
             Java.scheduleOnMainThread(() => {
-                try { if (!disposed) apply(Date.now()); }
+                try { if (!disposed) apply(elapsed()); }
                 catch (error) { report('refresh', error); }
             });
         }), MEDIA_POLL_MS);
@@ -491,7 +589,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
             onMatch(card) {
                 const kept = Java.retain(card);
                 Java.scheduleOnMainThread(() => {
-                    try { track(kept); } catch (error) { report('track', error); }
+                    try { if (!disposed) remember(kept); } catch (error) { report('track', error); }
                     finally { kept.$dispose(); }
                 });
             },
@@ -501,7 +599,7 @@ export function installHomeMediaCard(Java, {readConfig, launch, report = createR
                         if (disposed) return;
                         // Slots a vanished predecessor borrowed go back before this agent borrows them again.
                         deactivate();
-                        apply(Date.now());
+                        apply(elapsed());
                         console.log('OVC_HOME_MEDIA_READY');
                     } catch (error) { report('install', error); }
                 });

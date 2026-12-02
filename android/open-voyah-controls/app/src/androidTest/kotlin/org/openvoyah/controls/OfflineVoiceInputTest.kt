@@ -1,17 +1,19 @@
 package org.openvoyah.controls
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
-import android.test.AndroidTestCase
+import android.test.InstrumentationTestCase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -22,11 +24,16 @@ import org.openvoyah.controls.data.settings.VoiceSettings
 import org.openvoyah.controls.domain.voice.SpeechEvent
 import org.openvoyah.controls.domain.voice.VoiceOutcome
 import org.openvoyah.controls.platform.voice.OfflineVoiceInput
+import org.openvoyah.controls.platform.voice.SpeechModels
 import org.openvoyah.controls.platform.voice.decodeEndpoint
 import org.openvoyah.controls.platform.voice.heardText
+import org.openvoyah.controls.presentation.navigation.ControlsNavigation
+import org.openvoyah.controls.presentation.navigation.ControlsRoute
 
 /** Requires microphone permission on the isolated emulator. */
-class OfflineVoiceInputTest : AndroidTestCase() {
+class OfflineVoiceInputTest : InstrumentationTestCase() {
+    private val context get() = instrumentation.targetContext
+
     fun testRussianModelStarts() = startModel("ru")
     fun testEnglishModelStarts() = startModel("en")
 
@@ -37,14 +44,30 @@ class OfflineVoiceInputTest : AndroidTestCase() {
         try {
             settings.language(language)
             val input = OfflineVoiceInput(context, false)
+            var listening = false
             val event = withTimeout(30_000) {
-                input.listen(language, settings.withContacts().grammar()).first {
-                    it is SpeechEvent.Failed || it is SpeechEvent.Listening
-                }
+                input.listen(language, settings.withContacts().grammar())
+                    .onEach { if (it is SpeechEvent.Listening) listening = true }
+                    .first { it !is SpeechEvent.Listening }
             }
-            assertTrue(event.toString(), event is SpeechEvent.Listening)
+            assertTrue("Microphone did not start", listening)
+            assertFalse(event.toString(), event is SpeechEvent.Failed && event.reason == VoiceOutcome.UNAVAILABLE)
         } finally {
             settings.importJson(previous)
+        }
+    }
+
+    fun testMicrophoneStartsWhileDecoderPreparationIsLocked() = runBlocking {
+        val settings = VoiceSettings(context)
+        val language = settings.language()
+        val grammar = settings.withContacts().grammar()
+        val speech = SpeechModels.of(context)
+        speech.lock.lock()
+        try {
+            val event = withTimeout(4_000) { OfflineVoiceInput(context, false).listen(language, grammar).first() }
+            assertTrue(event.toString(), event is SpeechEvent.Listening)
+        } finally {
+            speech.lock.unlock()
         }
     }
 
@@ -95,32 +118,41 @@ class OfflineVoiceInputTest : AndroidTestCase() {
 
     fun testAudioFocusLossReleasesPendingReadyCueBeforeRecording() = runBlocking {
         check(Build.HARDWARE in setOf("ranchu", "goldfish") && Build.PRODUCT.startsWith("sdk_"))
-        val settings = VoiceSettings(context)
-        val started = CompletableDeferred<Unit>()
-        val released = CompletableDeferred<Unit>()
-        val input = OfflineVoiceInput(context, duckMedia = true, readyCue = {
-            started.complete(Unit)
-            try { awaitCancellation() } finally { released.complete(Unit) }
-        })
-        val event = async { input.listen(settings.language(), settings.withContacts().grammar()).first() }
-        val manager = context.getSystemService(AudioManager::class.java)!!
-        val interruption = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-            .setOnAudioFocusChangeListener { }.build()
+        // Android 15 grants focus only while the app is in the foreground or running a foreground service.
+        val host = instrumentation.startActivitySync(ControlsNavigation.intent(context, ControlsRoute.VOICE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            withTimeout(30_000) { started.await() }
-            assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(interruption))
-            val result = withTimeout(4_000) { event.await() } as? SpeechEvent.Failed
-            assertEquals(VoiceOutcome.AUDIO_INTERRUPTED, result?.reason)
-            assertTrue(released.isCompleted)
+            withTimeout(15_000) { while (!host.hasWindowFocus()) delay(25) }
+            val settings = VoiceSettings(context)
+            val started = CompletableDeferred<Unit>()
+            val released = CompletableDeferred<Unit>()
+            val input = OfflineVoiceInput(context, duckMedia = true, readyCue = {
+                started.complete(Unit)
+                try { awaitCancellation() } finally { released.complete(Unit) }
+            })
+            val event = async { input.listen(settings.language(), settings.withContacts().grammar()).first() }
+            val manager = context.getSystemService(AudioManager::class.java)!!
+            val interruption = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setOnAudioFocusChangeListener { }.build()
+            try {
+                withTimeout(30_000) { started.await() }
+                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(interruption))
+                val result = withTimeout(4_000) { event.await() } as? SpeechEvent.Failed
+                assertEquals(VoiceOutcome.AUDIO_INTERRUPTED, result?.reason)
+                assertTrue(released.isCompleted)
+            } finally {
+                manager.abandonAudioFocusRequest(interruption)
+                event.cancelAndJoin()
+            }
         } finally {
-            manager.abandonAudioFocusRequest(interruption)
-            event.cancelAndJoin()
+            instrumentation.runOnMainSync { host.finish() }
         }
     }
 
     fun testEndCueRunsAfterListeningBeforeFinalEvent() = runBlocking {
         val settings = VoiceSettings(context)
+        SpeechModels.prepareForSetup(context, settings.language())
         val listening = CompletableDeferred<Unit>()
         val cueStarted = CompletableDeferred<Unit>()
         val releaseCue = CompletableDeferred<Unit>()

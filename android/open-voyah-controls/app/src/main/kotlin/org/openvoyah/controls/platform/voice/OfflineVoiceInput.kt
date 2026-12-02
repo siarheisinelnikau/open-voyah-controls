@@ -16,6 +16,8 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -25,7 +27,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -43,7 +47,7 @@ import org.openvoyah.controls.domain.voice.VoiceInput
 import org.openvoyah.controls.domain.voice.VoiceOutcome
 import org.openvoyah.controls.domain.voice.VoiceTranscriptPolicy
 
-/** The speech lock of [SpeechModels] protects the microphone and native model across both voice entry points. */
+/** Capture and model preparation can run together, with one microphone session and one native decoder at a time. */
 internal class OfflineVoiceInput(
     context: Context,
     private val duckMedia: Boolean,
@@ -62,10 +66,9 @@ internal class OfflineVoiceInput(
     override fun listen(language: String, grammar: Set<String>): Flow<SpeechEvent> = flow {
         var stage = "microphone_lock"
         try {
-            // The model and recognizer stay prepared after the request; see SpeechModels.
-            val speech = SpeechModels.of(context)
-            val result = speech.lock.withLock {
-                capture(speech, language, grammar, { stage = it }) { fallback ->
+            val requestedAt = SystemClock.elapsedRealtime()
+            val result = microphoneLock.withLock {
+                capture(SpeechModels.of(context), language, grammar, requestedAt, { stage = it }) { fallback ->
                     emit(SpeechEvent.Listening(UiText.get(
                         if (fallback) R.string.voice_listening_fallback else R.string.voice_listening_action)))
                 }
@@ -91,6 +94,7 @@ internal class OfflineVoiceInput(
         speech: PreparedSpeech<LoadedSpeechModel, SpeechDecoder>,
         language: String,
         grammar: Set<String>,
+        requestedAt: Long,
         stage: (String) -> Unit,
         listening: suspend (fallback: Boolean) -> Unit,
     ): SpeechEvent {
@@ -99,76 +103,125 @@ internal class OfflineVoiceInput(
             throw IOException(UiText.get(R.string.ui_138))
         }
         val captureContext = currentCoroutineContext()
-        stage("model_load")
-        // Usually prepared at process start; a warm-up still running is awaited through the lock, never repeated.
+        val replay = ShortArray(sampleLimit)
+        val focusLost = CompletableDeferred<Unit>()
+        stage("buffer_size")
+        val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
+        stage("recorder_init")
+        val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, RECORD_BUFFER_BYTES))
+        val manager = context.getSystemService(AudioManager::class.java)
+        var focus: AudioFocusRequest? = null
+        var ducking = false
+        var released = false
+        fun releaseAudio() {
+            if (released) return
+            released = true
+            try {
+                if (audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop()
+            } finally {
+                try {
+                    audio.release()
+                } finally {
+                    try {
+                        focus?.let { manager?.abandonAudioFocusRequest(it) }
+                    } finally {
+                        if (ducking) MediaDuck.end(context, DuckTrigger.LISTENING)
+                    }
+                }
+            }
+        }
+        try {
+            if (audio.state != AudioRecord.STATE_INITIALIZED) throw IOException(UiText.get(R.string.ui_141))
+            captureContext.ensureActive()
+            stage("ready_cue")
+            if (duckMedia && manager != null) focus = requestFocus(manager, focusLost)
+            if (duckMedia) {
+                MediaDuck.begin(context, DuckTrigger.LISTENING)
+                ducking = true
+            }
+            if (readyCue != null && !focusLost.isCompleted) coroutineScope {
+                val cue = launch { readyCue.invoke() }
+                select<Unit> {
+                    focusLost.onAwait { cue.cancel() }
+                    cue.onJoin { }
+                }
+            }
+            captureContext.ensureActive()
+            if (focusLost.isCompleted) return interrupted()
+            stage("start_recording")
+            audio.startRecording()
+            if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException(UiText.get(R.string.ui_142))
+            val started = SystemClock.elapsedRealtime()
+            listening(false)
+            ControlsLog.info("voice_capture_ready", "elapsed_ms", started - requestedAt)
+
+            return coroutineScope {
+                val decoderReady = CompletableDeferred<Unit>()
+                val buffered = async { bufferWhilePreparing(audio, replay, started, decoderReady, focusLost) }
+                stage("model_load")
+                speech.lock.withLock {
+                    if (focusLost.isCompleted) {
+                        buffered.await()
+                        return@withLock interrupted()
+                    }
+                    val (decoder, fallback) = prepareDecoder(speech, language, grammar)
+                    decoderReady.complete(Unit)
+                    val initialSamples = buffered.await()
+                    if (focusLost.isCompleted) return@withLock interrupted()
+                    if (fallback) listening(true)
+                    stage("read")
+                    val captured = read(audio, decoder, focusLost, replay, started, initialSamples)
+                    // Restore the media level before a voice command can change it.
+                    releaseAudio()
+                    stage("transcript")
+                    val cue = endCue.takeUnless { focusLost.isCompleted }
+                    alongsideCue(cue) { decoder.finish(captured, replay, naturalPhrases, transcripts) }
+                }
+            }
+        } finally {
+            releaseAudio()
+        }
+    }
+
+    private suspend fun prepareDecoder(
+        speech: PreparedSpeech<LoadedSpeechModel, SpeechDecoder>, language: String, grammar: Set<String>,
+    ): Pair<SpeechDecoder, Boolean> {
+        val captureContext = currentCoroutineContext()
         val engine = engine ?: SpeechModels.engineFor(VoiceSettings(context), language)
         val recognition = speechGrammar(grammar)
-        // If Zipformer cannot start, try the installed Vosk fallback for this language.
         val (prepared, fallback) = withVoskFallback(engine, { candidate ->
             speech.prepare(SpeechModels.key(candidate, language), recognition, "request") { captureContext.isActive }
         }, SpeechModels::recordFailure)
         captureContext.ensureActive()
-        // The captured audio stays available after the microphone is released: Vosk replays a phrase that is not a
-        // command without the grammar, so the popup can show what was heard, and the Zipformer decodes the phrase.
-        val replay = ShortArray(sampleLimit)
-        val focusLost = CompletableDeferred<Unit>()
-        stage("recognizer")
         val decoder = checkNotNull(prepared.recognizer)
         decoder.reset(transcripts.earlyPhrases(grammar))
-        val captured = run {
-            stage("buffer_size")
-            val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
-            stage("recorder_init")
-            val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, RECORD_BUFFER_BYTES))
-            val manager = context.getSystemService(AudioManager::class.java)
-            var focus: AudioFocusRequest? = null
-            var ducking = false
-            try {
-                if (audio.state != AudioRecord.STATE_INITIALIZED) throw IOException(UiText.get(R.string.ui_141))
-                captureContext.ensureActive()
-                stage("ready_cue")
-                if (duckMedia && manager != null) focus = requestFocus(manager, focusLost)
-                // The OEM focus engine decides itself whether focus ducks; the media level is lowered directly.
-                if (duckMedia) {
-                    MediaDuck.begin(context, DuckTrigger.LISTENING)
-                    ducking = true
-                }
-                if (readyCue != null) {
-                    if (!focusLost.isCompleted) coroutineScope {
-                        val cue = launch { readyCue.invoke() }
-                        select<Unit> {
-                            focusLost.onAwait { cue.cancel() }
-                            cue.onJoin { }
-                        }
-                    }
-                    captureContext.ensureActive()
-                }
-                if (focusLost.isCompleted) return@run Captured(interrupted())
-                stage("start_recording")
-                audio.startRecording()
-                if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException(UiText.get(R.string.ui_142))
-                val started = SystemClock.elapsedRealtime()
-                listening(fallback)
-                stage("read")
-                read(audio, decoder, focusLost, replay, started)
-            } finally {
-                try {
-                    if (audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop()
-                } finally {
-                    audio.release()
-                    focus?.let { manager?.abandonAudioFocusRequest(it) }
-                    // Before the command runs, so a volume command steps from the restored level.
-                    if (ducking) MediaDuck.end(context, DuckTrigger.LISTENING)
-                }
+        return decoder to fallback
+    }
+
+    /** Keep the first syllables in memory even when startup or a model change still holds the decoder lock. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun bufferWhilePreparing(
+        audio: AudioRecord, replay: ShortArray, started: Long,
+        decoderReady: CompletableDeferred<Unit>, focusLost: CompletableDeferred<Unit>,
+    ): Int {
+        var recorded = 0
+        val deadline = started + listeningWindow.millis() + ListeningWindow.EXTENSION_SECONDS * 1000L
+        val captureContext = currentCoroutineContext()
+        while (!decoderReady.isCompleted && !focusLost.isCompleted && recorded < replay.size &&
+            SystemClock.elapsedRealtime() < deadline) {
+            captureContext.ensureActive()
+            val count = readSamples(audio, replay, recorded, minOf(READ_SAMPLES, replay.size - recorded))
+            recorded += count
+            if (count == 0) select<Unit> {
+                decoderReady.onAwait { }
+                focusLost.onAwait { }
+                onTimeout(20) { }
             }
         }
-        // The recorder is released and the capture lock still excludes a second microphone request.
-        stage("transcript")
-        captureContext.ensureActive()
-        val cue = endCue.takeUnless { focusLost.isCompleted }
-        return alongsideCue(cue) { decoder.finish(captured, replay, naturalPhrases, transcripts) }
+        if (!decoderReady.isCompleted || focusLost.isCompleted) audio.stop()
+        return recorded
     }
 
     private fun requestFocus(manager: AudioManager, focusLost: CompletableDeferred<Unit>): AudioFocusRequest? {
@@ -190,21 +243,30 @@ internal class OfflineVoiceInput(
         focusLost: CompletableDeferred<Unit>,
         replay: ShortArray,
         started: Long,
+        initialSamples: Int,
     ): Captured {
         var recorded = 0
-        val samples = ShortArray(1600)
+        val samples = ShortArray(READ_SAMPLES)
         val captureContext = currentCoroutineContext()
         // A phrase still in progress when the window ends keeps the microphone open until it ends, within the extension.
-        while (!focusLost.isCompleted && recorded < sampleLimit &&
-            listeningWindow.keepListening(SystemClock.elapsedRealtime() - started) { decoder.speaking() }) {
+        while (!focusLost.isCompleted && recorded < sampleLimit) {
             captureContext.ensureActive()
-            val count = audio.read(samples, 0, minOf(samples.size, sampleLimit - recorded), AudioRecord.READ_NON_BLOCKING)
-            if (count < 0) throw IOException(UiText.get(R.string.ui_144) + count)
+            val buffered = recorded < initialSamples
+            val elapsed = if (buffered) recorded * 1000L / SAMPLE_RATE else SystemClock.elapsedRealtime() - started
+            if (!listeningWindow.keepListening(elapsed) { decoder.speaking() }) break
+            val count = if (buffered) {
+                minOf(samples.size, initialSamples - recorded).also {
+                    replay.copyInto(samples, startIndex = recorded, endIndex = recorded + it)
+                }
+            } else {
+                readSamples(audio, samples, 0, minOf(samples.size, sampleLimit - recorded)).also {
+                    samples.copyInto(replay, recorded, endIndex = it)
+                }
+            }
             if (count == 0) {
                 delay(20)
                 continue
             }
-            samples.copyInto(replay, recorded, endIndex = count)
             recorded += count
             val ended = decoder.accept(samples, count, replay, recorded)
             if (ended != null) {
@@ -216,12 +278,20 @@ internal class OfflineVoiceInput(
         return decoder.cutOff(recorded)
     }
 
+    private fun readSamples(audio: AudioRecord, samples: ShortArray, offset: Int, count: Int): Int {
+        val read = audio.read(samples, offset, count, AudioRecord.READ_NON_BLOCKING)
+        if (read < 0) throw IOException(UiText.get(R.string.ui_144) + read)
+        return read
+    }
+
     private fun error(failure: Throwable) = SpeechEvent.Failed(
         UiText.get(R.string.ui_146) + failure.message.orEmpty() + UiText.get(R.string.ui_147)
     )
 
     private companion object {
+        val microphoneLock = Mutex()
         const val SAMPLE_RATE = SpeechModels.SAMPLE_RATE
+        const val READ_SAMPLES = 1600
         // Retain audio arriving during a short, synchronous Zipformer probe.
         const val RECORD_BUFFER_BYTES = SAMPLE_RATE * Short.SIZE_BYTES
     }

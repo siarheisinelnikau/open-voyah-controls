@@ -1,6 +1,6 @@
 import { installHomeNavigationCard } from './home-navi-card.js';
 import { installHomeWeatherCard } from './home-weather-card.js';
-import { installHomeMediaCard } from './home-media-card.js';
+import { installHomeMediaCard, mediaSetting } from './home-media-card.js';
 import { installPanelState } from './panel-state.js';
 import { installScreenLift } from './screen-lift.js';
 import { createReporter } from './report.js';
@@ -107,7 +107,12 @@ export function install(Java, onNavigation = () => {}, startup, report = createR
 Java.perform(function () {
     let clickHook, initHook, initDownHook, selectionHook;
     const holdHooks = [];
-    let panelState, homeCard = null, weatherCard = null, mediaCard = null, screenLift = null;
+    let panelState, homeCard = null, weatherCard = null, mediaCard = null, mediaRetry = null, screenLift = null;
+    function stopMediaRetry() {
+        const retry = mediaRetry;
+        mediaRetry = null;
+        if (retry !== null) clearInterval(retry);
+    }
     try {
     const Nav = Java.use('com.qinggan.mainlauncher.navigation.NavigationBar');
     const Global = Java.use('android.provider.Settings$Global');
@@ -290,8 +295,21 @@ Java.perform(function () {
         readPairRequest: context => Global.getString(context.getContentResolver(), HOME_APP_PAIR_REQUEST),
         launch: (context, component) => launch(context, 0, {kind: 'LAUNCH_APP', component})});
     weatherCard = installHomeWeatherCard(Java, {readConfig, readWeather});
-    mediaCard = installHomeMediaCard(Java, {readConfig,
-        launch: (context, component) => launch(context, 0, {kind: 'LAUNCH_APP', component})});
+    const mediaOptions = {readConfig, report: createReporter('OVC_HOME_MEDIA_ERROR'),
+        launch: (context, component) => launch(context, 0, {kind: 'LAUNCH_APP', component})};
+    mediaCard = installHomeMediaCard(Java, mediaOptions);
+    if (mediaCard === null) {
+        const ActivityThread = Java.use('android.app.ActivityThread');
+        mediaRetry = setInterval(() => Java.perform(() => Java.scheduleOnMainThread(() => {
+            if (mediaRetry === null) return;
+            try {
+                const context = ActivityThread.currentApplication();
+                if (context === null || mediaSetting(readConfig(context)) === null) return;
+                mediaCard = installHomeMediaCard(Java, mediaOptions);
+                if (mediaCard !== null) stopMediaRetry();
+            } catch (error) { mediaOptions.report('install', error); }
+        })), 15000);
+    }
     // Controls lays its app grid out for the visible part of a lowered display; a failure leaves it at full height.
     try { screenLift = installScreenLift(Java, Nav, report); }
     catch (error) { report('screen_lift', error); }
@@ -338,6 +356,7 @@ Java.perform(function () {
         try { panelState?.dispose(); } catch (disposeError) { report('rollback', disposeError); }
         try { homeCard?.dispose(); } catch (disposeError) { report('rollback', disposeError); }
         try { weatherCard?.dispose(); } catch (disposeError) { report('rollback', disposeError); }
+        try { stopMediaRetry(); } catch (disposeError) { report('media_retry_rollback', disposeError); }
         try { mediaCard?.dispose(); } catch (disposeError) { report('rollback', disposeError); }
         try { screenLift?.dispose(); } catch (disposeError) { report('rollback', disposeError); }
         setTimeout(() => install(Java, onNavigation, startup, report), 30000);

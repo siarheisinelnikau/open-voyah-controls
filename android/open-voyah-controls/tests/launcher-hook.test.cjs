@@ -1033,6 +1033,7 @@ test('a failed installation resets every hook even when dispose throws and retri
         'OVC_HOME_MEDIA_ERROR stage=install kind=ClassNotFoundException',
         'OVC_PANEL_ERROR stage=install kind=IllegalStateException',
         'OVC_PANEL_ERROR stage=rollback kind=IllegalStateException',
+        'OVC_PANEL_ERROR stage=media_retry_rollback kind=IllegalStateException',
     ]);
     options.failChoose = false; options.failDispose = false;
     h.retries[0].fn();

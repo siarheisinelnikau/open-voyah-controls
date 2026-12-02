@@ -53,6 +53,11 @@ public final class VoiceSettings {
     private static final Pattern CONTACT_PHONE = Pattern.compile("\\+?[0-9]{3,15}");
     private static final int MAX_VOICE_VALUES = 512 + 16;
     private static final Object WRITE_LOCK = new Object();
+    private static final Object CATALOG_LOCK = new Object();
+    private static CatalogSnapshot cachedCatalog;
+
+    private record CatalogSnapshot(String language, Map<String, Object> contacts, VoiceCatalog catalog) { }
+
     private final SharedPreferences prefs;
     public VoiceSettings(Context context) { prefs = context.getSharedPreferences("voice", Context.MODE_PRIVATE); }
     public static VoiceCatalog catalog() throws IOException {
@@ -273,22 +278,22 @@ public final class VoiceSettings {
         return new JSONObject().put("profile",profile()).put("phrase",phrase).put("levels",levels)
             .put("doubleSmoke",option("doubleSmoke")).put("doubleVentilation",option("doubleVentilation"));
     }
-    private String callPrefix() {
-        return switch (language()) {
+    private static String callPrefix(String language) {
+        return switch (language) {
             case "en" -> "call ";
             case "kk" -> "\u049b\u043e\u04a3\u044b\u0440\u0430\u0443 \u0448\u0430\u043b ";
             default -> "\u043f\u043e\u0437\u0432\u043e\u043d\u0438 ";
         };
     }
-    private String dialPrefix() {
-        return switch (language()) {
+    private static String dialPrefix(String language) {
+        return switch (language) {
             case "en" -> "dial ";
             case "kk" -> "\u0445\u0430\u0431\u0430\u0440\u043b\u0430\u0441 ";
             default -> "\u043d\u0430\u0431\u0435\u0440\u0438 ";
         };
     }
-    private String catalogPath() {
-        return switch (language()) {
+    private static String catalogPath(String language) {
+        return switch (language) {
             case "en" -> "/voice-catalog-en.tsv";
             case "kk" -> "/voice-catalog-kk.tsv";
             default -> "/voice-catalog.tsv";
@@ -322,21 +327,36 @@ public final class VoiceSettings {
     }
 
     public VoiceCatalog withContacts() throws IOException {
-        List<VoiceCatalog.Command> extra = SpokenValueCommands.commands(language());
-        for(var entry:prefs.getAll().entrySet()) if(entry.getKey().startsWith(CONTACT_PREFIX)) {
-            try {
-                JSONObject contact=new JSONObject((String)entry.getValue()); String name=contact.getString("name");
-                extra.add(new VoiceCatalog.Command("Call_"+entry.getKey().substring(CONTACT_PREFIX.length()),"Contacts",Arrays.asList(callPrefix()+name,dialPrefix()+name)));
-            } catch(Exception ex) { throw new IOException(UiText.get(R.string.ui_210),ex); }
+        synchronized (CATALOG_LOCK) {
+            Map<String, ?> values = prefs.getAll();
+            Object stored = values.get("language");
+            String language = LANGUAGES.contains(stored) ? (String) stored : "ru";
+            Map<String, Object> contacts = new HashMap<>();
+            values.forEach((key, value) -> {
+                if (key.startsWith(CONTACT_PREFIX)) contacts.put(key, value);
+            });
+            if (cachedCatalog != null && cachedCatalog.language().equals(language) && cachedCatalog.contacts().equals(contacts)) {
+                return cachedCatalog.catalog();
+            }
+            List<VoiceCatalog.Command> extra = SpokenValueCommands.commands(language);
+            for (var entry : contacts.entrySet()) {
+                try {
+                    String name = new JSONObject((String) entry.getValue()).getString("name");
+                    extra.add(new VoiceCatalog.Command("Call_" + entry.getKey().substring(CONTACT_PREFIX.length()),
+                        "Contacts", Arrays.asList(callPrefix(language) + name, dialPrefix(language) + name)));
+                } catch (Exception ex) { throw new IOException(UiText.get(R.string.ui_210), ex); }
+            }
+            VoiceCatalog catalog = new VoiceCatalog(VoiceSettings.class.getResourceAsStream(catalogPath(language)), extra);
+            cachedCatalog = new CatalogSnapshot(language, contacts, catalog);
+            return catalog;
         }
-        return new VoiceCatalog(VoiceSettings.class.getResourceAsStream(catalogPath()),extra);
     }
     public String phone(String id) throws JSONException { return new JSONObject(prefs.getString(CONTACT_PREFIX+id.substring(5),"{}")).getString("phone"); }
     public void contact(String name,String phone) throws Exception {
         synchronized (WRITE_LOCK) {
             name=VoiceCatalog.normalize(name);
             if(VoiceCatalog.isBlank(name) || name.length()>60 || !CONTACT_PHONE.matcher(phone).matches()) throw new IllegalArgumentException(UiText.get(R.string.ui_211));
-            for(var c:withContacts().all()) if(c.phrases().contains(callPrefix()+name)) throw new IllegalArgumentException(UiText.get(R.string.ui_212));
+            for(var c:withContacts().all()) if(c.phrases().contains(callPrefix(language())+name)) throw new IllegalArgumentException(UiText.get(R.string.ui_212));
             JSONObject root=new JSONObject(exportJson());
             root.getJSONObject("values").put(CONTACT_PREFIX+UUID.randomUUID(),new JSONObject().put("name",name).put("phone",phone).toString());
             importJson(root.toString());

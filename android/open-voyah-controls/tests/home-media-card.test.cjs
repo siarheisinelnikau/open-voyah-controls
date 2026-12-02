@@ -78,7 +78,8 @@ function constant(name, fields) {
 }
 function javaSet(items = []) {
     const values = new Set(items);
-    return {add: x => values.add(x), remove: x => values.delete(x), contains: x => values.has(x), values};
+    return {add(x) { const changed = !values.has(x); values.add(x); return changed; },
+        remove: x => values.delete(x), contains: x => values.has(x), values};
 }
 function javaMap() {
     const values = new Map();
@@ -93,7 +94,9 @@ function harness(options = {}) {
     const timers = [];
     const calls = [];
     const state = {config: options.config ?? ON, installed: new Set(options.installed ?? [MUSIC.package, RADIO.package]),
-        locale: 'ru-RU', memory: options.memory ?? 'BT_MUSIC', failMemory: options.failMemory ?? 0};
+        locale: 'ru-RU', memory: options.memory ?? 'BT_MUSIC', failMemory: options.failMemory ?? 0,
+        failPresent: options.failPresent ?? 0, failSelection: options.failSelection ?? 0,
+        cachedFocus: options.cachedFocus ?? false};
     const hooks = {};
     const hook = (name, original = () => undefined) => (hooks[name] = {implementation: null,
         call(self, ...args) { calls.push([name, ...args]); return original(self, ...args); }});
@@ -132,6 +135,10 @@ function harness(options = {}) {
     const manager = {controlMap: {value: javaMap()}, mediaInfoMap: {value: javaMap()}, playMap: {value: javaMap()},
         playStateMap: {value: javaMap()}, linkedList: {value: {items: [], remove(x) { this.items = this.items.filter(i => i !== x); }}},
         curMediaEnum: {value: E('NO')},
+        audioFocusListener: {value: {onLatestMediaFocusChanged(id) {
+            if (state.failSelection > 0) { state.failSelection--; throw Error('manager not ready'); }
+            manager.curMediaEnum.value = [E('SYSTEM_BT_MUSIC'), E('DAB')].find(value => value.mediaId.value === id);
+        }}},
         addMediaControl(control) { this.controlMap.value.put(control.value, control); },
         // The most recent source of the list, as MediaManager.getMyMediaEnum.
         getMyMediaEnum(list) { return [...this.linkedList.value.items].reverse().find(x => list.items.includes(x)) ?? E('NO'); }};
@@ -148,7 +155,14 @@ function harness(options = {}) {
     const view = name => ({name, text: null, drawable: null, visibility: 0,
         setImageDrawable(drawable) { this.drawable = drawable; }, setVisibility(v) { this.visibility = v; }});
     const tabView = {adapter: {data: {value: javaList()}}, filled: [],
-        fillData(list) { this.adapter.data.value = javaList(list.items); this.filled.push(list.items.map(t => t.name)); }};
+        fillData(list) {
+            if (list.items.some(entry => ['SYSTEM_BT_MUSIC', 'DAB'].includes(entry.getMediaEnum().name)) && state.failPresent > 0) {
+                state.failPresent--;
+                throw Error('adapter not ready');
+            }
+            this.adapter.data.value = javaList(list.items);
+            this.filled.push(list.items.map(t => t.name));
+        }};
     tabView.mediaTabAdapter = {value: tabView.adapter};
     const binding = {mediaTab: {value: tabView}, tvMediaName: {value: view('title')}, mediaIcon: {value: view('icon')},
         flRcy: {value: view('rcy')}};
@@ -174,7 +188,7 @@ function harness(options = {}) {
     };
     const application = {getPackageManager: () => pm, getApplicationContext: () => application,
         getResources: () => ({getConfiguration: () => ({getLocales: () => ({toLanguageTags: () => state.locale})})})};
-    const latest = {info: null};
+    const latest = {info: options.focus ? mediaFocus(options.focus) : null};
     const classes = {
         'com.qinggan.media.helper.MediaEnum': media,
         'com.qinggan.media.helper.MediaConfig': {getInstance: () => ({getMediaConfigInter: () => settings})},
@@ -192,7 +206,16 @@ function harness(options = {}) {
         }},
         'com.qinggan.media.helper.AudioPolicyHelper': {
             isMediaFocus: {overload: (...types) => (types.length === 2 ? hook('focusWith', () => 'oem') : hook('focusLatest', () => 'oem'))},
-            getInstance: () => ({getLatestMediaInfo: () => latest.info})
+            getInstance: () => ({
+                getLatestMediaInfo: () => latest.info,
+                notifyFocusChanged() {
+                    calls.push(['notifyFocusChanged']);
+                    if (state.cachedFocus) return;
+                    const source = [E('SYSTEM_BT_MUSIC'), E('DAB')].find(value =>
+                        hooks.focusWith.implementation.call(this, value, latest.info) === true);
+                    if (source) manager.curMediaEnum.value = source;
+                }
+            })
         },
         'com.pateo.voyah.mediaCard.home.h97cV2.BigMediaView97cV2': {
             initMedia: {overload: () => hook('initMedia', self => factoryInit(self))},
@@ -212,6 +235,7 @@ function harness(options = {}) {
         'java.util.LinkedList': {remove: {overload: () => ({call(list, x) { list.remove(x); }})}},
         'java.lang.ref.WeakReference': {$new: referent => ({get: () => referent, $dispose() {}})},
         'android.app.ActivityThread': {currentApplication: () => application},
+        'android.os.SystemClock': {elapsedRealtime: () => now},
         'android.content.ComponentName': {$new: (pkg, cls) => ({pkg, cls})},
         'android.widget.TextView': {setText: {overload: () => ({call(target, text) { target.text = text; }})}},
         'java.lang.String': {$new: value => value}
@@ -281,6 +305,61 @@ test('the card offers both apps after its factory sources, each through a borrow
     assert.equal(h.packageChecks(), checks);
     h.tick(15000);
     assert.equal(h.packageChecks(), checks + 2);
+});
+
+const mediaFocus = pkg => ({getStreamType: () => 3, getPackageName: () => pkg, getClientId: () => ''});
+
+test('a failed tab rebuild retries with the same settings, and recovers tabs reset by the launcher', () => {
+    const h = harness({failPresent: 1});
+    assert.deepEqual(h.shownTabs(), FACTORY_TABS);
+    h.tick();
+    const expected = [...FACTORY_TABS, 'tab:LOCAL_RADIO', 'tab:KW_MUSIC'];
+    assert.deepEqual(h.shownTabs(), expected);
+    h.tabView.adapter.data.value.items = FACTORY_TABS.map(name => h.tab(name.slice('tab:'.length)));
+    h.helper.supportSet.value.remove(h.media('DAB'));
+    h.tick();
+    assert.deepEqual(h.shownTabs(), expected);
+    assert.ok(h.helper.supportSet.value.contains(h.media('DAB')));
+    assert.equal(h.controls.length, 2);
+});
+
+test('a late browser connection restores focus, and a missed selection retries until the card takes it', () => {
+    const h = harness({connected: false, focus: RADIO.package, cachedFocus: true, failSelection: 1});
+    h.tick(6000);
+    assert.equal(h.calls.filter(call => call[0] === 'reConnect').length, 2);
+    assert.equal(h.calls.filter(call => call[0] === 'notifyFocusChanged').length, 0);
+    h.tick();
+    assert.equal(h.calls.filter(call => call[0] === 'reConnect').length, 2);
+    h.controls[1].browser.connected = true;
+    h.tick();
+    assert.equal(h.helper.cur, h.media('NO'));
+    h.tick();
+    assert.equal(h.helper.cur, h.media('DAB'));
+    assert.equal(h.calls.filter(call => call[0] === 'notifyFocusChanged').length, 2);
+    h.tick();
+    assert.equal(h.calls.filter(call => call[0] === 'notifyFocusChanged').length, 2);
+
+    h.manager.curMediaEnum.value = h.media('BT_MUSIC');
+    h.helper.cur = h.media('BT_MUSIC');
+    h.tick();
+    assert.equal(h.helper.cur, h.media('BT_MUSIC'));
+    h.manager.playMap.value.put(h.media('DAB'), true);
+    h.tick();
+    assert.equal(h.helper.cur, h.media('DAB'));
+});
+
+test('a framework reset restores the registered control and config without restarting the healthy player', () => {
+    const h = harness();
+    const radio = h.media('DAB');
+    h.settings.mediaEnums.value.remove(radio);
+    h.settings.controlEnums.value.remove(radio);
+    h.manager.controlMap.value.remove(radio);
+    h.tick();
+    assert.equal(h.manager.controlMap.value.get(radio), h.controls[1]);
+    assert.ok(h.settings.mediaEnums.value.contains(radio));
+    assert.ok(h.settings.controlEnums.value.contains(radio));
+    assert.equal(h.controls.length, 2);
+    assert.ok(h.controls.every(control => !control.browser.stopped));
 });
 
 test('a partial media activation rolls back, waits and restores both tabs once', () => {

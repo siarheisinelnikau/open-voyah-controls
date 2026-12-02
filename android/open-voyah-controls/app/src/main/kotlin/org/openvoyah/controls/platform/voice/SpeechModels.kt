@@ -21,12 +21,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.openvoyah.controls.data.routines.RoutinePreferences
 import org.openvoyah.controls.data.settings.VoiceSettings
 import org.openvoyah.controls.data.voice.BundledVoiceModel
 import org.openvoyah.controls.data.voice.SpeechModel
 import org.openvoyah.controls.data.voice.SpeechModelCatalog
 import org.openvoyah.controls.data.voice.SpeechModelStore
 import org.openvoyah.controls.domain.voice.SpeechEngine
+import org.openvoyah.controls.domain.voice.VoiceSequence
 import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
 import org.openvoyah.controls.diagnostics.ControlsLog
@@ -35,9 +37,8 @@ import org.vosk.Recognizer
 
 /**
  * The speech model of this process and a recognizer for the last grammar, kept ready between voice requests. At most
- * one model and one grammar recognizer exist at a time. Every call holds [lock], the same lock as a microphone capture:
- * a request that arrives while a model is loading waits for that load and then uses it instead of starting another.
- * Preparing never opens the microphone.
+ * one model and one grammar recognizer exist at a time. Every decoder operation holds [lock]. A request can buffer
+ * audio while preparation holds the lock, then reuse the model when it becomes available.
  */
 internal class PreparedSpeech<M : Any, R : AutoCloseable>(
     private val loadModel: (key: String, current: () -> Boolean) -> M,
@@ -173,10 +174,7 @@ internal object SpeechModels {
 
     class ModelNotDownloaded : IOException(UiText.get(R.string.voice_model_not_downloaded))
 
-    /**
-     * Loads the selected engine's model and command recognizer in the background, so the first voice key press
-     * starts listening at once. Skipped until the microphone is allowed, because voice is not in use before that.
-     */
+    /** Prepares the model and the popup's full grammar in the background after microphone permission is granted. */
     @JvmStatic fun warmUp(context: Context, trigger: String) {
         val app = context.applicationContext
         scope.launch {
@@ -194,7 +192,11 @@ internal object SpeechModels {
                         "reason", "not_downloaded", "model", key(engine, language))
                     return@launch
                 }
-                val grammar = speechGrammar(settings.withContacts().grammar())
+                val catalog = settings.withContacts()
+                val routines = runCatching { RoutinePreferences(app).voiceRoutines() }.getOrDefault(emptyMap())
+                val custom = routines.keys.filter { catalog.match(it) == null }
+                val sequence = VoiceSequence(language) { false }
+                val grammar = speechGrammar(catalog.grammar() + custom + sequence.separators)
                 withVoskFallback(engine, { candidate -> of(app).warm(key(candidate, language), grammar, trigger) }, ::recordFailure)
             } catch (_: Exception) {
                 // Reported by the preparation; the next request tries again.
