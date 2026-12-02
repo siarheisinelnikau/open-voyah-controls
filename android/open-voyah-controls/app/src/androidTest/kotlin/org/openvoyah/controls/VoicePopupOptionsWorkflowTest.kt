@@ -41,6 +41,29 @@ import org.openvoyah.controls.presentation.voice.VoiceViewModel
 class VoicePopupOptionsWorkflowTest : InstrumentationTestCase() {
     private val app get() = instrumentation.targetContext
 
+    fun testPreparationErrorShowsForTheConfiguredDuration() {
+        val voice = app.getSharedPreferences("voice", 0)
+        val savedDuration = voice.getString("resultDisplaySeconds", null)
+        val savedContact = voice.getString("contact.popup-test", null)
+        val automation = instrumentation.uiAutomation
+        val flags = automation.serviceInfo.flags
+        var popup: QuickVoiceActivity? = null
+        try {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                this.flags = this.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            check(voice.edit().putString("resultDisplaySeconds", "4").putString("contact.popup-test", "{}").commit())
+            val activity = instrumentation.startActivitySync(QuickVoiceActivity.intent(app)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as QuickVoiceActivity
+            popup = activity
+            assertPreparationErrorDuration(activity)
+        } finally {
+            instrumentation.runOnMainSync { popup?.finish() }
+            automation.serviceInfo = automation.serviceInfo.apply { this.flags = flags }
+            check(voice.edit().putString("resultDisplaySeconds", savedDuration).putString("contact.popup-test", savedContact).commit())
+        }
+    }
+
     fun testCaptureAndPopupPreferences() {
         check(BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish") && Build.PRODUCT.startsWith("sdk_"))
         val voice = app.getSharedPreferences("voice", 0)
@@ -186,11 +209,7 @@ class VoicePopupOptionsWorkflowTest : InstrumentationTestCase() {
             check(voice.edit().putString("contact.popup-test", "{}").commit())
             val popup = instrumentation.startActivitySync(QuickVoiceActivity.intent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as QuickVoiceActivity
             quick = popup
-            val message = UiText.get(R.string.ui_164) + UiText.get(R.string.ui_210)
-            await("Compact error result") { nodes().any { it.matches(message) && it.isVisibleToUser } }
-            val visibleAt = SystemClock.elapsedRealtime()
-            await("Popup closes after the chosen display time") { popup.isFinishing || popup.isDestroyed }
-            assertTrue("Four-second result closed too early", SystemClock.elapsedRealtime() - visibleAt >= 3_200)
+            assertPreparationErrorDuration(popup)
         } finally {
             instrumentation.runOnMainSync { quick?.finish(); host?.finish() }
             automation.serviceInfo = automation.serviceInfo.apply { this.flags = flags }
@@ -202,6 +221,14 @@ class VoicePopupOptionsWorkflowTest : InstrumentationTestCase() {
                 if (previousStartup == null) remove("check_on_startup") else putBoolean("check_on_startup", previousStartup)
             }.commit())
         }
+    }
+
+    private fun assertPreparationErrorDuration(popup: QuickVoiceActivity) {
+        val message = UiText.get(R.string.ui_164) + UiText.get(R.string.ui_210)
+        await("Compact error result") { nodes().any { it.matches(message) && it.isVisibleToUser } }
+        val visibleAt = SystemClock.elapsedRealtime()
+        await("Popup closes after the chosen display time") { popup.isFinishing || popup.isDestroyed }
+        assertTrue("Four-second result closed too early", SystemClock.elapsedRealtime() - visibleAt >= 3_200)
     }
 
     private fun assertPopupPhrase(activity: MainActivity, settings: VoiceSettings) {

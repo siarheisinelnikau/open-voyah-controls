@@ -14,9 +14,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -25,7 +27,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.openvoyah.controls.core.voice.VoiceAudioOptions
@@ -87,6 +88,13 @@ class QuickVoiceActivity : ComponentActivity() {
             } else ControlsTheme {
                 val recover = if (microphoneRecovery) ::openMicrophoneSettings else null
                 QuickVoicePopup(state, popupOptions.showRecognizedPhrase(), recover, popupOptions.listeningWindow().millis(), ::finish)
+                if (state.phase == Phase.DONE && !microphoneRecovery) {
+                    LaunchedEffect(state, popupOptions) {
+                        // The selected duration starts when the result reaches the window.
+                        withFrameNanos { }
+                        finishAfterResult(popupOptions, state.steps.size)
+                    }
+                }
             }
         }
         window.setLayout(minOf(px(QUICK_VOICE_WIDTH_DP), resources.displayMetrics.widthPixels - px(24)).coerceAtLeast(1),
@@ -129,10 +137,6 @@ class QuickVoiceActivity : ComponentActivity() {
                 }
             }
             model = viewModel
-            lifecycleScope.launch {
-                val answer = viewModel.state.first { it.phase == Phase.DONE }
-                if (!microphoneRecovery) finishAfterResult(audio, answer.steps.size)
-            }
             startIfReady()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -178,10 +182,7 @@ class QuickVoiceActivity : ComponentActivity() {
     private fun showFailure(message: String) {
         val viewModel = model
         if (viewModel != null) viewModel.finish(VoiceResult(message, failed = true))
-        else {
-            startup = VoiceViewModel.State(Phase.DONE, message, failed = true)
-            lifecycleScope.launch { finishAfterResult(popupOptions) }
-        }
+        else startup = VoiceViewModel.State(Phase.DONE, message, failed = true)
     }
 
     private suspend fun finishAfterResult(audio: VoiceAudioOptions, steps: Int = 0) {
