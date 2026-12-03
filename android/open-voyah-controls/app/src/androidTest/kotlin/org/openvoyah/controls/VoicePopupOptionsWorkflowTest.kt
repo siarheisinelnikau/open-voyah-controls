@@ -8,11 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.activity.compose.setContent
-import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -33,13 +31,34 @@ import org.openvoyah.controls.domain.voice.VoiceInput
 import org.openvoyah.controls.domain.voice.VoiceResult
 import org.openvoyah.controls.presentation.navigation.ControlsNavigation
 import org.openvoyah.controls.presentation.navigation.ControlsRoute
-import org.openvoyah.controls.presentation.theme.ControlsTheme
-import org.openvoyah.controls.presentation.voice.QuickVoicePopup
+import org.openvoyah.controls.presentation.voice.QuickVoiceView
 import org.openvoyah.controls.presentation.voice.VoiceSettingsViewModel
 import org.openvoyah.controls.presentation.voice.VoiceViewModel
 
 class VoicePopupOptionsWorkflowTest : InstrumentationTestCase() {
     private val app get() = instrumentation.targetContext
+
+    fun testOneCardKeepsItsSizeFromListeningThroughTheResult() {
+        instrumentation.runOnMainSync {
+            val view = QuickVoiceView(app, 4_000, {}, {})
+            val width = View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY)
+            val height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            view.render(VoiceViewModel.State(VoiceViewModel.Phase.LISTENING, "Listening"), true)
+            view.measure(width, height)
+            val cardHeight = view.measuredHeight
+            val header = view.getChildAt(0)
+            listOf(
+                VoiceViewModel.State(VoiceViewModel.Phase.EXECUTING, "Executing", "turn it up"),
+                VoiceViewModel.State(VoiceViewModel.Phase.DONE, "Done", "turn it up"),
+                VoiceViewModel.State(VoiceViewModel.Phase.DONE, "No command matched", failed = true),
+            ).forEach { state ->
+                view.render(state, true)
+                view.measure(width, height)
+                assertEquals(cardHeight, view.measuredHeight)
+                assertSame(header, view.getChildAt(0))
+            }
+        }
+    }
 
     fun testPreparationErrorShowsForTheConfiguredDuration() {
         val voice = app.getSharedPreferences("voice", 0)
@@ -247,15 +266,17 @@ class VoicePopupOptionsWorkflowTest : InstrumentationTestCase() {
             model.listen()
             assertEquals(listOf("VolumeUp"), calls)
             assertEquals(VoiceFeedback.Readback(phrase), runBlocking { withTimeout(2_000) { model.feedback.first() } })
-            val showPhrase = mutableStateOf(options.showRecognizedPhrase())
+            lateinit var popup: QuickVoiceView
             instrumentation.runOnMainSync {
-                activity.setContent { ControlsTheme { QuickVoicePopup(model.state.collectAsStateWithLifecycle().value, showPhrase.value) } }
+                popup = QuickVoiceView(activity, options.listeningWindow().millis(), {}, {})
+                popup.render(model.state.value, options.showRecognizedPhrase())
+                activity.setContentView(popup)
             }
             await("Result status while the phrase is hidden") { nodes().any { it.matches(status) && it.isVisibleToUser } }
             assertFalse(nodes().any { it.matches(phrase) })
-            instrumentation.runOnMainSync { showPhrase.value = true }
+            instrumentation.runOnMainSync { popup.render(model.state.value, true) }
             await("Visible recognized phrase") { nodes().any { it.matches(phrase) && it.isVisibleToUser } }
-            instrumentation.runOnMainSync { showPhrase.value = false }
+            instrumentation.runOnMainSync { popup.render(model.state.value, false) }
             await("Transcript removed from accessibility") { nodes().none { it.matches(phrase) } }
             assertEquals(phrase, model.state.value.phrase)
             assertFalse(settings.exportJson().contains(phrase))

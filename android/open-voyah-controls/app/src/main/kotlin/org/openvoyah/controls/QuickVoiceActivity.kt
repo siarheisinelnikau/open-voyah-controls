@@ -7,21 +7,15 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,21 +31,20 @@ import org.openvoyah.controls.platform.voice.forRecognitionLanguage
 import org.openvoyah.controls.platform.voice.playReadyVoiceCue
 import org.openvoyah.controls.platform.voice.playVoiceCue
 import org.openvoyah.controls.platform.voice.speechText
-import org.openvoyah.controls.presentation.theme.ControlsTheme
 import org.openvoyah.controls.presentation.voice.QUICK_VOICE_HEIGHT_DP
 import org.openvoyah.controls.presentation.voice.QUICK_VOICE_WIDTH_DP
-import org.openvoyah.controls.presentation.voice.QuickVoiceListeningView
-import org.openvoyah.controls.presentation.voice.QuickVoicePopup
+import org.openvoyah.controls.presentation.voice.QuickVoiceView
 import org.openvoyah.controls.presentation.voice.VoiceViewModel
 import org.openvoyah.controls.presentation.voice.VoiceViewModel.Phase
+import kotlin.math.roundToInt
 
 /** The OEM button opens this floating Android window on the selected display. */
 class QuickVoiceActivity : ComponentActivity() {
     private lateinit var content: FrameLayout
     private var model: VoiceViewModel? = null
-    private var listeningView: QuickVoiceListeningView? = null
-    private var resultView: ComposeView? = null
-    private var result by mutableStateOf<VoiceViewModel.State?>(null)
+    private var popup: QuickVoiceView? = null
+    private var displayed: VoiceViewModel.State? = null
+    private var resultTimer: Job? = null
     private var popupOptions = VoiceAudioOptions.DEFAULTS
     private var feedback: OfflineVoiceFeedback? = null
     private var foreground = false
@@ -174,35 +167,30 @@ class QuickVoiceActivity : ComponentActivity() {
 
     private fun present(state: VoiceViewModel.State) {
         if (isFinishing || state.phase == Phase.PREPARING) return
-        if (state.phase == Phase.LISTENING) {
-            val listening = listeningView ?: QuickVoiceListeningView(this, popupOptions.listeningWindow().millis()).also {
-                listeningView = it
-                content.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(QUICK_VOICE_HEIGHT_DP)))
-                it.doOnPreDraw { ControlsLog.info("voice_popup_listening", "elapsed_ms", SystemClock.uptimeMillis() - openedAt) }
-            }
-            listening.label(state.status)
-            return
+        val previous = displayed
+        displayed = state
+        val view = popup ?: QuickVoiceView(this, popupOptions.listeningWindow().millis(), ::finish, ::openMicrophoneSettings).also {
+            popup = it
+            content.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        result = state
-        if (resultView != null) return
-        val view = ComposeView(this).apply {
-            setContent {
-                val displayed = result ?: return@setContent
-                ControlsTheme {
-                    val recover = if (microphoneRecovery) ::openMicrophoneSettings else null
-                    QuickVoicePopup(displayed, popupOptions.showRecognizedPhrase(), recover, cancelSequence = ::finish)
-                    if (displayed.phase == Phase.DONE && !microphoneRecovery) {
-                        LaunchedEffect(displayed) {
-                            withFrameNanos { }
-                            finishAfterResult(popupOptions, displayed.steps.size)
-                        }
-                    }
+        view.render(state, popupOptions.showRecognizedPhrase(), microphoneRecovery)
+        if (state.phase == Phase.LISTENING && previous?.phase != Phase.LISTENING) {
+            view.doOnPreDraw {
+                ControlsLog.info("voice_popup_listening", "elapsed_ms", SystemClock.uptimeMillis() - openedAt,
+                    "width_px", view.width, "height_px", view.height)
+            }
+        }
+        resultTimer?.cancel()
+        if (state.phase == Phase.DONE) {
+            view.doOnPreDraw {
+                if (displayed !== state || isFinishing) return@doOnPreDraw
+                ControlsLog.info("voice_popup_result", "steps", state.steps.size, "recover_microphone", microphoneRecovery,
+                    "width_px", view.width, "height_px", view.height)
+                if (!microphoneRecovery) resultTimer = lifecycleScope.launch {
+                    finishAfterResult(popupOptions, state.steps.size)
                 }
             }
         }
-        resultView = view
-        content.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        view.doOnPreDraw { listeningView?.visibility = View.INVISIBLE }
     }
 
     private suspend fun finishAfterResult(audio: VoiceAudioOptions, steps: Int = 0) {
@@ -250,7 +238,7 @@ class QuickVoiceActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun px(dp: Int) = (dp * resources.displayMetrics.density).toInt()
+    private fun px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
 
     companion object {
         private const val SPEECH_GRACE_MS = 3_000L

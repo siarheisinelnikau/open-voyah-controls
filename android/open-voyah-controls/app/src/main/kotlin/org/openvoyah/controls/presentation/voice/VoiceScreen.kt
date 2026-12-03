@@ -1,20 +1,7 @@
 package org.openvoyah.controls.presentation.voice
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -26,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -36,29 +22,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.openvoyah.controls.R
 import org.openvoyah.controls.UiText
@@ -69,10 +47,7 @@ import org.openvoyah.controls.presentation.theme.CockpitChoice
 import org.openvoyah.controls.presentation.theme.CockpitGlyph
 import org.openvoyah.controls.presentation.theme.CockpitHeading
 import org.openvoyah.controls.presentation.theme.CockpitIcon
-import org.openvoyah.controls.presentation.theme.CockpitMotion
-import org.openvoyah.controls.presentation.theme.CockpitTextAction
 import org.openvoyah.controls.presentation.theme.LocalCockpitLayout
-import org.openvoyah.controls.presentation.theme.LocalCockpitMotion
 
 /** RECOGNITION groups the engine, the recognition language and the optional online interpretation. */
 internal enum class VoiceOption(val label: Int) {
@@ -163,130 +138,6 @@ internal fun VoiceSettingsScreen(
             }
         }
     }
-}
-
-@Composable
-internal fun QuickVoicePopup(
-    state: VoiceViewModel.State,
-    showRecognizedPhrase: Boolean,
-    recoverMicrophone: (() -> Unit)? = null,
-    listeningMillis: Long = 0L,
-    cancelSequence: (() -> Unit)? = null,
-) {
-    val colors = MaterialTheme.colorScheme
-    val motion = LocalCockpitMotion.current
-    val colorSpec: AnimationSpec<Color> = if (motion.enabled) CockpitMotion.change() else snap()
-    val phase = state.phase
-    val border by animateColorAsState(
-        if (state.failed) colors.error.copy(alpha = .65f) else colors.primary.copy(alpha = .42f),
-        colorSpec, label = "voice popup border",
-    )
-    val tile by animateColorAsState(
-        when {
-            state.failed -> colors.errorContainer
-            phase == VoiceViewModel.Phase.LISTENING -> colors.tertiaryContainer
-            phase == VoiceViewModel.Phase.EXECUTING -> colors.primaryContainer
-            else -> colors.surfaceVariant
-        },
-        colorSpec, label = "voice microphone tile",
-    )
-    val glyph by animateColorAsState(
-        when {
-            state.failed -> colors.onErrorContainer
-            phase == VoiceViewModel.Phase.LISTENING -> colors.onTertiaryContainer
-            phase == VoiceViewModel.Phase.EXECUTING -> colors.onPrimaryContainer
-            else -> colors.tertiary
-        },
-        colorSpec, label = "voice microphone glyph",
-    )
-    val rise = with(LocalDensity.current) { 7.dp.roundToPx() }
-    // Single commands keep the existing compact frame. A sequence reserves room for its individual results.
-    Surface(
-        Modifier.fillMaxWidth().height((if (state.steps.isEmpty()) QUICK_VOICE_HEIGHT_DP else 228).dp),
-        shape = MaterialTheme.shapes.large,
-        color = colors.surface,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 16.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(64.dp).background(tile, MaterialTheme.shapes.medium),
-                contentAlignment = Alignment.Center,
-            ) {
-                CockpitGlyph(CockpitIcon.VOICE, Modifier.size(34.dp), tint = glyph)
-            }
-            // Keyed on the phase: a new status or phrase within one phase updates in place instead of animating again.
-            AnimatedContent(
-                state, Modifier.weight(1f).fillMaxHeight(),
-                transitionSpec = {
-                    if (motion.enabled) {
-                        (fadeIn(CockpitMotion.change()) + slideInVertically(CockpitMotion.change()) { rise })
-                            .togetherWith(fadeOut(CockpitMotion.exit())) using null
-                    } else ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
-                },
-                label = "voice response",
-                contentKey = { it.phase },
-            ) { current ->
-                val phrase = current.phrase?.takeIf { showRecognizedPhrase }
-                val statusColor = if (current.failed) colors.error else if (phrase != null) colors.onSurfaceVariant else colors.onSurface
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-                    // What was heard leads, so the result or the error below it reads as the answer to that phrase.
-                    if (phrase != null) {
-                        Text(phrase, style = MaterialTheme.typography.headlineSmall, color = colors.onSurface,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    val statusStyle = when {
-                        phrase != null -> MaterialTheme.typography.titleMedium
-                        recoverMicrophone != null -> MaterialTheme.typography.titleLarge
-                        else -> MaterialTheme.typography.headlineSmall
-                    }
-                    Text(current.status, style = statusStyle, color = statusColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    current.steps.forEachIndexed { index, step ->
-                        val result = if (showRecognizedPhrase && step.phrase.isNotBlank()) {
-                            "${step.phrase} · ${step.result}"
-                        } else step.result
-                        Text(if (step.phrase.isEmpty()) result else "${index + 1}. $result",
-                            color = if (step.failed) colors.error else colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (current.steps.isNotEmpty() && current.phase == VoiceViewModel.Phase.EXECUTING) {
-                        cancelSequence?.let { CockpitTextAction(label(R.string.ui_89), it) }
-                    }
-                    if (current.phase == VoiceViewModel.Phase.LISTENING && listeningMillis > 0) {
-                        ListeningBar(listeningMillis, Modifier.padding(vertical = 4.dp).fillMaxWidth())
-                    }
-                    recoverMicrophone?.let { recover ->
-                        CockpitTextAction(label(R.string.quick_voice_microphone_settings), recover)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The quick voice popup keeps this size, in dp, for every phase and result. */
-internal const val QUICK_VOICE_WIDTH_DP = 640
-internal const val QUICK_VOICE_HEIGHT_DP = 144
-
-/** Empties once over the recorder's listening window, so the time left to speak can be read at a glance. */
-@Composable
-private fun ListeningBar(windowMillis: Long, modifier: Modifier = Modifier) {
-    var left by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(windowMillis) {
-        // Frame time tracks the recorder's real deadline; an animation would stretch with the animator duration scale.
-        val start = withFrameMillis { it }
-        do {
-            val elapsed = withFrameMillis { it } - start
-            left = 1f - (elapsed.toFloat() / windowMillis).coerceAtMost(1f)
-        } while (elapsed < windowMillis)
-    }
-    // The status line already announces listening; a progress value that changes every frame would only be noise.
-    LinearProgressIndicator(progress = { left }, modifier = modifier.clearAndSetSemantics { },
-        color = MaterialTheme.colorScheme.tertiary)
 }
 
 @Composable
