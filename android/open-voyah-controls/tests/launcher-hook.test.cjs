@@ -395,7 +395,7 @@ test('voice shortcuts target the real QuickVoiceActivity directly on their own d
         const launch = h.launched[0];
         assert.equal(launch.display, screen);
         assert.equal(launch.intent.component, component);
-        assert.equal(launch.intent.flags, 0x20000000 | 0x10000000 | 0x00200000);
+        assert.equal(launch.intent.flags, 0x20000000 | 0x10000000 | 0x00200000 | 0x00010000);
         assert.equal(launch.intent.action, undefined);
         assert.equal(launch.intent.category, undefined);
         assert.equal(launch.intent.extras, undefined);

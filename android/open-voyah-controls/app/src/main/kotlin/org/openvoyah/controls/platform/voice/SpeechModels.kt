@@ -1,8 +1,6 @@
 package org.openvoyah.controls.platform.voice
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -11,6 +9,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -103,6 +102,14 @@ internal class PreparedSpeech<M : Any, R : AutoCloseable>(
         }
     }
 
+    /** The caller holds [lock]. A button press can only take a recognizer already prepared in the background. */
+    fun reuse(key: String, grammar: String): R? {
+        check(lock.isLocked) { "Speech reuse needs the speech lock" }
+        val ready = recognizer?.takeIf { this.key == key && this.grammar == grammar }
+        report(Preparation("request", if (ready != null) "reused" else "unavailable", key, 0))
+        return ready
+    }
+
     /** The caller holds [lock]. Drops everything prepared before [files] changes the model on disk. */
     fun invalidate(files: () -> Unit) {
         check(lock.isLocked) { "Speech preparation needs the speech lock" }
@@ -136,6 +143,7 @@ internal object SpeechModels {
     private val bundled = BundledVoiceModel()
     @Volatile private var instance: PreparedSpeech<LoadedSpeechModel, SpeechDecoder>? = null
     @Volatile private var modelStore: SpeechModelStore? = null
+    @Volatile private var preparation: Job? = null
     private val failures = MutableStateFlow<Map<SpeechEngine, String>>(emptyMap())
 
     /**
@@ -170,16 +178,14 @@ internal object SpeechModels {
 
     class ModelNotDownloaded : IOException(UiText.get(R.string.voice_model_not_downloaded))
 
-    /** Prepares the model and the popup's full grammar in the background after microphone permission is granted. */
-    @JvmStatic fun warmUp(context: Context, trigger: String) {
+    /** Prepares the selected model and the full popup grammar independently of microphone access. */
+    @JvmStatic @Synchronized fun warmUp(context: Context, trigger: String) {
         val app = context.applicationContext
-        scope.launch {
+        val previous = preparation
+        preparation = scope.launch {
+            previous?.join()
             try {
                 val config = QuickVoicePreparation.current(app).configuration.getOrThrow()
-                if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    ControlsLog.info("voice_model_prepare", "trigger", trigger, "outcome", "skipped", "reason", "microphone")
-                    return@launch
-                }
                 val settings = VoiceSettings(app)
                 val language = config.language
                 val engine = engineFor(settings, language)
@@ -193,10 +199,24 @@ internal object SpeechModels {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Reported by the preparation; the next request tries again.
+                // Preparation recorded the cause. Settings or repair can schedule another attempt.
             } catch (_: LinkageError) {
             }
         }
+    }
+
+    suspend fun awaitPreparation() {
+        while (true) {
+            val pending = preparation ?: return
+            pending.join()
+            if (preparation === pending) return
+        }
+    }
+
+    fun unavailable(context: Context, engine: SpeechEngine, language: String): IOException {
+        val model = SpeechModelCatalog.forEngine(engine, language)
+        if (model != null && !store(context).installed(model)) return ModelNotDownloaded()
+        return IOException(UiText.get(R.string.voice_model_unavailable))
     }
 
     /** First-run check: the same model as voice requests, so setup never holds a second copy in memory. */

@@ -66,11 +66,7 @@
         <item name="android:colorAccent">@color/cockpit_accent</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowCloseOnTouchOutside">false</item>
-        <item name="android:windowAnimationStyle">@style/QuickVoiceMotion</item>
-    </style>
-
-    <style name="QuickVoiceMotion" parent="android:style/Animation.Dialog">
-        <item name="android:windowEnterAnimation">@anim/cockpit_voice_enter</item>
-        <item name="android:windowExitAnimation">@anim/cockpit_voice_exit</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
 </resources>

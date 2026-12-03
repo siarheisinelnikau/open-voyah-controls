@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.collect
@@ -44,7 +45,7 @@ internal object QuickVoicePreparation {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var cache: Cache? = null
+    @Volatile private var cache: Cache? = null
 
     @JvmStatic fun start(context: Context) {
         val app = context.applicationContext
@@ -61,6 +62,8 @@ internal object QuickVoicePreparation {
     }
 
     suspend fun current(context: Context): Snapshot = withContext(Dispatchers.IO) { of(context).latest() }
+
+    fun ready(): Snapshot? = cache?.ready()
 
     fun readySound(context: Context, config: Configuration): File? = of(context).readySound(config)
 
@@ -92,8 +95,16 @@ internal object QuickVoicePreparation {
             }
         }
 
+        private fun revision() = Revision(settings.captureRevision(), routines.captureRevision())
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        @Synchronized fun ready(): Snapshot? {
+            val (cachedRevision, snapshot) = entry ?: return null
+            return if (snapshot.isCompleted && !snapshot.isCancelled && cachedRevision == revision()) snapshot.getCompleted() else null
+        }
+
         @Synchronized fun current(): Deferred<Snapshot> {
-            val revision = Revision(settings.captureRevision(), routines.captureRevision())
+            val revision = revision()
             entry?.takeIf { it.first == revision }?.let { return it.second }
             val snapshot = scope.async { load() }
             entry = revision to snapshot

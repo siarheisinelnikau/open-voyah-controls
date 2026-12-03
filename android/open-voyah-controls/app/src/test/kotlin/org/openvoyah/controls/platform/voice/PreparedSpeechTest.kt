@@ -49,7 +49,7 @@ class PreparedSpeechTest {
         )
 
         suspend fun request(language: String, grammar: String) =
-            speech.lock.withLock { speech.prepare(language, grammar, "request") { true } }
+            speech.lock.withLock { speech.reuse(language, grammar) }
 
         fun outcomes() = reports.map { "${it.trigger}:${it.outcome}" }
     }
@@ -58,8 +58,7 @@ class PreparedSpeechTest {
         val h = Harness()
         val warm = h.speech.warm("ru", "commands", "startup")
         val request = h.request("ru", "commands")
-        assertSame(warm.model, request.model)
-        assertSame(warm.recognizer, request.recognizer)
+        assertSame(warm.recognizer, request)
         assertEquals(listOf("load ru", "open ru:commands"), h.events)
         assertEquals(listOf("startup:ready", "request:reused"), h.outcomes())
     }
@@ -76,7 +75,7 @@ class PreparedSpeechTest {
         gate.countDown()
         val ready = request.await()
         warm.join()
-        assertEquals("ru", ready.model.language)
+        assertEquals("ru", ready?.model?.language)
         assertEquals(1, h.events.count { it.startsWith("load") })
         assertEquals(1, h.events.count { it.startsWith("open") })
         assertEquals(listOf("startup:ready", "request:reused"), h.outcomes())
@@ -96,19 +95,24 @@ class PreparedSpeechTest {
         val h = Harness()
         val first = h.speech.warm("ru", "commands", "startup")
         h.events.clear()
-        val second = h.request("ru", "commands and a contact")
+        val second = h.speech.warm("ru", "commands and a contact", "settings")
         assertSame(first.model, second.model)
         assertEquals(listOf("close ru:commands", "open ru:commands and a contact"), h.events)
     }
 
-    @Test fun setupPreparesOnlyTheModelAndTheRequestAddsItsRecognizer() = runBlocking {
+    @Test fun aRequestCannotCreateAModelOrCompleteAPartialPreparation() = runBlocking {
         val h = Harness()
+        assertNull(h.request("ru", "commands"))
+        assertTrue(h.events.isEmpty())
         assertNull(h.speech.warm("ru", null, "setup").recognizer)
-        h.request("ru", "commands")
+        assertNull(h.request("ru", "commands"))
+        h.speech.warm("ru", "commands", "settings")
+        assertNull(h.request("en", "commands"))
+        assertNull(h.request("ru", "different commands"))
         assertEquals(listOf("load ru", "open ru:commands"), h.events)
     }
 
-    @Test fun aFailedLoadIsReportedAndTheNextRequestTriesAgain() = runBlocking {
+    @Test fun aFailedLoadIsReportedAndSettingsCanRetryIt() = runBlocking {
         val h = Harness()
         h.failLoad = true
         try {
@@ -117,9 +121,10 @@ class PreparedSpeechTest {
         } catch (_: IOException) { }
         assertEquals("failed", h.reports.single().outcome)
         h.failLoad = false
-        h.request("ru", "commands")
+        assertNull(h.request("ru", "commands"))
+        h.speech.warm("ru", "commands", "settings")
         assertEquals(2, h.events.count { it == "load ru" })
-        assertEquals(listOf("startup:failed", "request:ready"), h.outcomes())
+        assertEquals(listOf("startup:failed", "request:unavailable", "settings:ready"), h.outcomes())
     }
 
     @Test fun repairDropsEverythingBeforeTheFilesChange() = runBlocking {
@@ -128,7 +133,8 @@ class PreparedSpeechTest {
         h.events.clear()
         h.speech.lock.withLock { h.speech.invalidate { h.events += "files" } }
         assertEquals(listOf("close ru:commands", "release", "files"), h.events)
-        h.request("ru", "commands")
+        assertNull(h.request("ru", "commands"))
+        h.speech.warm("ru", "commands", "repair")
         assertTrue("load ru" in h.events)
     }
 

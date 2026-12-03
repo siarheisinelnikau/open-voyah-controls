@@ -1,5 +1,6 @@
 package org.openvoyah.controls.presentation.theme
 
+import android.content.Context
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Window
@@ -17,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -235,11 +235,16 @@ private fun persistedAppearance(): AppAppearance {
 }
 
 @Composable
-private fun cockpitBaseColors(palette: AppPalette, highContrast: Boolean): ColorScheme = when {
+private fun cockpitBaseColors(palette: AppPalette, highContrast: Boolean): ColorScheme {
+    val context = LocalContext.current
+    return remember(context, palette, highContrast) { cockpitBaseColors(context, palette, highContrast) }
+}
+
+private fun cockpitBaseColors(context: Context, palette: AppPalette, highContrast: Boolean): ColorScheme = when {
     palette == AppPalette.DAY && highContrast -> HighContrastDayCockpitColors
     palette == AppPalette.DAY -> DayCockpitColors
     highContrast -> HighContrastCockpitColors
-    else -> standardCockpitColors()
+    else -> standardCockpitColors(context)
 }
 
 /** The colours [ControlsTheme] gives these choices, so a choice can be previewed before it is made. */
@@ -249,8 +254,14 @@ internal fun cockpitColorsFor(accent: AppAccent, palette: AppPalette, highContra
     return remember(base, accent, palette, highContrast) { cockpitAccentColors(base, accent, palette, highContrast) }
 }
 
-@Composable
-private fun standardCockpitColors(): ColorScheme {
+internal fun cockpitColorsFor(context: Context, appearance: AppAppearance): ColorScheme {
+    val palette = SessionPalette.selected.value ?: appearance.palette
+    val base = cockpitBaseColors(context, palette, appearance.highContrast)
+    return cockpitAccentColors(base, appearance.accent, palette, appearance.highContrast)
+}
+
+private fun standardCockpitColors(context: Context): ColorScheme {
+    fun colorResource(id: Int) = Color(context.getColor(id))
     val accent = colorResource(R.color.cockpit_accent)
     val ink = colorResource(R.color.cockpit_text)
     val muted = colorResource(R.color.cockpit_muted)

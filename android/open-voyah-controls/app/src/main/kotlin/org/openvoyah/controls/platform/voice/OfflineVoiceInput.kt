@@ -174,7 +174,9 @@ internal class OfflineVoiceInput(
             return coroutineScope {
                 val decoderReady = CompletableDeferred<Unit>()
                 val buffered = async { bufferWhilePreparing(audio, replay, started, decoderReady, focusLost) }
-                stage("model_load")
+                stage("decoder")
+                // Startup or a settings change may already be preparing the decoder. Keep recording while it finishes.
+                if (prepared != null) SpeechModels.awaitPreparation()
                 speech.lock.withLock {
                     if (focusLost.isCompleted) {
                         buffered.await()
@@ -204,13 +206,20 @@ internal class OfflineVoiceInput(
     ): Pair<SpeechDecoder, Boolean> {
         val captureContext = currentCoroutineContext()
         val engine = engine ?: SpeechModels.engineFor(VoiceSettings(context), language)
-        val recognition = prepared?.recognition ?: speechGrammar(grammar)
+        if (prepared != null) {
+            val decoder = speech.reuse(SpeechModels.key(engine, language), prepared.recognition)
+                ?: throw SpeechModels.unavailable(context, engine, language)
+            captureContext.ensureActive()
+            decoder.reset(prepared.earlyPhrases)
+            return decoder to false
+        }
+        val recognition = speechGrammar(grammar)
         val (ready, fallback) = withVoskFallback(engine, { candidate ->
-            speech.prepare(SpeechModels.key(candidate, language), recognition, "request") { captureContext.isActive }
+            speech.prepare(SpeechModels.key(candidate, language), recognition, "test_capture") { captureContext.isActive }
         }, SpeechModels::recordFailure)
         captureContext.ensureActive()
         val decoder = checkNotNull(ready.recognizer)
-        decoder.reset(prepared?.earlyPhrases ?: transcripts.earlyPhrases(grammar))
+        decoder.reset(transcripts.earlyPhrases(grammar))
         return decoder to fallback
     }
 

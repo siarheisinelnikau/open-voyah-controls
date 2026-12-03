@@ -67,7 +67,7 @@ export function createActionIntent(Java) {
         } else if (action.kind === 'START_VOICE') {
             intent = Intent.$new();
             intent.setComponent(Component.$new(PREFIX, PREFIX + '.QuickVoiceActivity'));
-            intent.addFlags(0x20000000);
+            intent.addFlags(0x20000000 | 0x00010000);
         } else if (action.kind === 'RUN_ROUTINE') {
             if (!/^(?:voice|custom|camera)(?:Short|Long)$/.test(action.steeringSlot || '')
                 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(action.component || '')) return null;

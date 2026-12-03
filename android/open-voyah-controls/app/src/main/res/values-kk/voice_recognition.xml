@@ -11,6 +11,7 @@
     <string name="voice_recognition_on">"Қосулы"</string>
     <string name="voice_recognition_off">"Өшірулі"</string>
     <string name="voice_model_not_downloaded">"Осы тілдің немесе тану жүйесінің моделі жүктелмеген. Оны «Дауыс → Тану» бөлімінен жүктеп алыңыз."</string>
+    <string name="voice_model_unavailable">"Тану моделі қолжетімсіз. «Дауыс → Тану» бөлімін тексеріңіз."</string>
     <string name="voice_model_download">"Жүктеп алу · %1$s"</string>
     <string name="voice_model_downloading">"Жүктелуде: %1$d%%"</string>
     <string name="voice_model_cancel">"Болдырмау"</string>
