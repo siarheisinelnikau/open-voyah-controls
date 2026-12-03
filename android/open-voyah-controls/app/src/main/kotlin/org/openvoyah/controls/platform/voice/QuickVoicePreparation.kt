@@ -48,11 +48,16 @@ internal object QuickVoicePreparation {
 
     @JvmStatic fun start(context: Context) {
         val app = context.applicationContext
-        scope.launch {
-            try { OfflineVoiceInput.warmRecorder() }
-            catch (failure: RuntimeException) { ControlsLog.warn("voice_recorder_prepare", failure) }
-        }
+        prepareRecorder(app)
         SpeechModels.warmUp(app, "startup")
+    }
+
+    fun prepareRecorder(context: Context) {
+        scope.launch {
+            try { OfflineVoiceInput.warmRecorder(context) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { ControlsLog.warn("voice_recorder_prepare", failure) }
+        }
     }
 
     suspend fun current(context: Context): Snapshot = withContext(Dispatchers.IO) { of(context).latest() }

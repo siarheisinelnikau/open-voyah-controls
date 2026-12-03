@@ -4,6 +4,7 @@ const COMPONENT = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\/[A-Za-z0-9_
 const DISPLAY_TIMEOUT_MS = 7_000;
 const LAUNCH_TIMEOUT_MS = 15_000;
 const LAUNCH_RETRY_MS = 2_000;
+const DISPLAY_ON = 2;
 export const HOME_APP_PAIR_REQUEST = 'org.openvoyah.controls.homeAppPairRequest';
 
 export function homeAppComponent(config) {
@@ -109,7 +110,8 @@ export function createHomeAppCard(Java, report) {
         create(card, target, radius) {
             const display = card.getDisplay();
             if (active !== null || !card.isAttachedToWindow() || !card.isShown() ||
-                !card.hasWindowFocus() || card.getWindowVisibility() !== 0 || display === null || display.getDisplayId() !== 0 ||
+                !card.hasWindowFocus() || card.getWindowVisibility() !== 0 || display === null ||
+                display.getDisplayId() !== 0 || display.getState() !== DISPLAY_ON ||
                 card.getWidth() <= 0 || card.getHeight() <= 0) return null;
             const context = card.getContext();
             const pkg = target.split('/')[0];
@@ -155,7 +157,7 @@ export function createHomeAppCard(Java, report) {
                     return false;
                 }
                 if (!card.hasWindowFocus() && !launched) return false;
-                if (card.getWindowVisibility() !== 0) {
+                if (card.getWindowVisibility() !== 0 || card.getDisplay()?.getState() !== DISPLAY_ON) {
                     if (launched) hideUntilPositioned(host);
                     return launched;
                 }
@@ -163,7 +165,7 @@ export function createHomeAppCard(Java, report) {
 
                 const virtual = view.getVirtualDisplay();
                 const display = virtual?.getDisplay();
-                const bounds = display?.isValid() && display.getState() === 2
+                const bounds = display?.isValid() && display.getState() === DISPLAY_ON
                     ? surfaceBounds(card, Java.cast(view.getChildAt(0), SurfaceView))
                     : null;
                 // A virtual display can exist before the launcher's first layout puts its surface in the card.

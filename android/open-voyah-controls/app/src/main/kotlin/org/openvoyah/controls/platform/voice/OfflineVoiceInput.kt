@@ -84,6 +84,8 @@ internal class OfflineVoiceInput(
         } catch (failure: LinkageError) {
             ControlsLog.warn("voice_capture", failure, "stage", stage)
             emit(error(failure))
+        } finally {
+            QuickVoicePreparation.prepareRecorder(context)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -106,24 +108,26 @@ internal class OfflineVoiceInput(
         val captureContext = currentCoroutineContext()
         val replay = ShortArray(sampleLimit)
         val focusLost = CompletableDeferred<Unit>()
-        stage("buffer_size")
-        val size = bufferSize.takeIf { it > 0 } ?: warmRecorder()
-        if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
+        val manager = if (duckMedia) context.getSystemService(AudioManager::class.java) else null
         stage("recorder_init")
-        val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, RECORD_BUFFER_BYTES))
-        val manager = context.getSystemService(AudioManager::class.java)
+        val preparedRecorder = idleRecorder
+        idleRecorder = null
+        val initialRecorder = preparedRecorder ?: openRecorder()
+        var activeAudio: AudioRecord? = initialRecorder
         var focus: AudioFocusRequest? = null
         var ducking = false
         var released = false
-        fun releaseAudio() {
+        fun releaseAudio(keep: Boolean = false) {
             if (released) return
             released = true
+            val active = activeAudio
             try {
-                if (audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop()
+                if (active?.recordingState == AudioRecord.RECORDSTATE_RECORDING) active.stop()
+                if (keep && active?.state == AudioRecord.STATE_INITIALIZED &&
+                    active.recordingState == AudioRecord.RECORDSTATE_STOPPED) idleRecorder = active
             } finally {
                 try {
-                    audio.release()
+                    if (idleRecorder !== active) active?.release()
                 } finally {
                     try {
                         focus?.let { manager?.abandonAudioFocusRequest(it) }
@@ -134,7 +138,6 @@ internal class OfflineVoiceInput(
             }
         }
         try {
-            if (audio.state != AudioRecord.STATE_INITIALIZED) throw IOException(UiText.get(R.string.ui_141))
             captureContext.ensureActive()
             stage("ready_cue")
             if (duckMedia && manager != null) focus = requestFocus(manager, focusLost)
@@ -152,11 +155,21 @@ internal class OfflineVoiceInput(
             captureContext.ensureActive()
             if (focusLost.isCompleted) return interrupted()
             stage("start_recording")
-            audio.startRecording()
-            if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException(UiText.get(R.string.ui_142))
+            val audio = if (startRecording(initialRecorder)) initialRecorder else {
+                if (preparedRecorder == null) throw IOException(UiText.get(R.string.ui_142))
+                // Audio routing or the audio service can change while the vehicle sleeps.
+                activeAudio = null
+                initialRecorder.release()
+                val replacement = openRecorder().also { activeAudio = it }
+                if (focusLost.isCompleted) return interrupted()
+                captureContext.ensureActive()
+                if (!startRecording(replacement)) throw IOException(UiText.get(R.string.ui_142))
+                replacement
+            }
             val started = SystemClock.elapsedRealtime()
             listening(false)
-            ControlsLog.info("voice_capture_ready", "elapsed_ms", started - requestedAt)
+            ControlsLog.info("voice_capture_ready", "elapsed_ms", started - requestedAt, "recorder",
+                if (audio === preparedRecorder) "reused" else "new")
 
             return coroutineScope {
                 val decoderReady = CompletableDeferred<Unit>()
@@ -175,7 +188,7 @@ internal class OfflineVoiceInput(
                     stage("read")
                     val captured = read(audio, decoder, focusLost, replay, started, initialSamples)
                     // Restore the media level before a voice command can change it.
-                    releaseAudio()
+                    releaseAudio(keep = true)
                     stage("transcript")
                     val cue = endCue.takeUnless { focusLost.isCompleted }
                     alongsideCue(cue) { decoder.finish(captured, replay, naturalPhrases, transcripts) }
@@ -295,13 +308,33 @@ internal class OfflineVoiceInput(
         private const val READ_SAMPLES = 1600
         // Retain audio arriving during a short, synchronous Zipformer probe.
         private const val RECORD_BUFFER_BYTES = SAMPLE_RATE * Short.SIZE_BYTES
-        @Volatile private var bufferSize = 0
+        // The microphone lock owns this recorder. It receives no audio until a foreground request starts it.
+        private var idleRecorder: AudioRecord? = null
 
-        // Warm the platform audio path while leaving opening and starting the microphone to the foreground request.
-        fun warmRecorder(): Int {
+        suspend fun warmRecorder(context: Context) = microphoneLock.withLock {
+            if (idleRecorder == null && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED) {
+                val started = SystemClock.elapsedRealtime()
+                idleRecorder = openRecorder()
+                ControlsLog.info("voice_recorder_prepare", "outcome", "ready", "elapsed_ms",
+                    SystemClock.elapsedRealtime() - started)
+            }
+        }
+
+        private fun openRecorder(): AudioRecord {
             val size = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            if (size > 0) bufferSize = size
-            return size
+            if (size <= 0) throw IOException(UiText.get(R.string.ui_140))
+            val audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size, RECORD_BUFFER_BYTES))
+            if (audio.state == AudioRecord.STATE_INITIALIZED) return audio
+            audio.release()
+            throw IOException(UiText.get(R.string.ui_141))
+        }
+
+        private fun startRecording(audio: AudioRecord): Boolean {
+            try { audio.startRecording() }
+            catch (_: IllegalStateException) { return false }
+            return audio.recordingState == AudioRecord.RECORDSTATE_RECORDING
         }
     }
 }

@@ -343,7 +343,8 @@ function adapterHarness(options = {}) {
         width: options.width ?? 576, height: options.height ?? 652, position: [144, 52],
         isLayoutRequested: () => false,
         getLocationInWindow(out) { [out[0], out[1]] = this.position; },
-        getDisplay: () => ({getDisplayId: () => 0}), getWindowVisibility: () => 0, hasWindowFocus: () => true,
+        screenState: 2, getDisplay() { return {getDisplayId: () => 0, getState: () => this.screenState}; },
+        getWindowVisibility: () => 0, hasWindowFocus: () => true,
         getWidth() { return this.width; }, getHeight() { return this.height; },
         onResume() { events.push(['card_resume']); }});
     const widget = {providers: options.widgets ?? [], bound: new Map(options.bound ?? []), next: 7, created: 0, refuse: options.refuseBind === true,
@@ -797,6 +798,35 @@ test('Home reapplies the Navigator surface position after wake even when its dim
     assert.deepEqual(app.locations, [[144, 52], [144, 52], [144, 52]]);
     assert.equal(h.activities.starts, 1);
     assert.equal(app.alpha, 1);
+});
+
+test('Home waits for the physical screen after wake even if the embedded display stays on', () => {
+    const h = embeddedNavigator();
+    const [, widget, app] = h.overlay().children;
+    const surface = app.getChildAt(0);
+    app.display = 9;
+    h.refresh(); h.refresh(); h.refresh();
+    h.activities.taskDisplays = [app.display];
+    h.refresh();
+    assert.equal(app.alpha, 1);
+
+    h.card.screenState = 1;
+    h.refresh();
+    assert.equal(app.alpha, 0);
+    assert.equal(widget.visibility, 0);
+
+    h.card.screenState = 2;
+    surface.position = [0, 0];
+    h.refresh(); h.refresh(); h.refresh();
+    assert.equal(app.alpha, 0);
+    assert.equal(widget.visibility, 0);
+
+    surface.position = [...h.card.position];
+    h.refresh(); h.refresh(); h.refresh();
+    assert.deepEqual(app.locations, [[144, 52], [144, 52]]);
+    assert.equal(h.activities.starts, 1);
+    assert.equal(app.alpha, 1);
+    assert.equal(widget.visibility, 4);
 });
 
 test('the traffic widget uses the first real card dimensions and follows a later resize', () => {
